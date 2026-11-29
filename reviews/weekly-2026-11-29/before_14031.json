@@ -1,0 +1,64 @@
+{
+  "task_content": {
+    "code": null,
+    "stem": "<html><body><p>Назовём маской числа последовательность цифр, в которой также могут встречаться следующие символы:<br/>– символ «?» означает ровно одну произвольную цифру;<br/>– символ «*» означает любую последовательность цифр произвольной длины; в том числе «*» может задавать и пустую последовательность.<br/>Например, маске 123*4?5 соответствуют числа 123405 и 12300405.<br/>Среди натуральных чисел, не превышающих 10<sup>10</sup>, найдите все числа, соответствующие маске 3?12?14*5, делящиеся на 1917 без остатка.<br/>В ответе запишите в первом столбце таблицы все найденные числа в порядке возрастания, а во втором столбце – соответствующие им<br/>результаты деления этих чисел на 1917.<br/>Количество строк в таблице для ответа избыточно.</p></body></html>",
+    "tags": null,
+    "type": "TBL_COM",
+    "media": null,
+    "table": {
+      "columns": 2,
+      "column_titles": null
+    },
+    "title": "Демоверсия ЕГЭ-2027, задание 25",
+    "prompt": null,
+    "scales": null,
+    "options": null,
+    "has_hints": false,
+    "course_uid": null,
+    "hints_text": [],
+    "hints_video": [],
+    "difficulty_code": null,
+    "multiline_answer": false
+  },
+  "solution_rules": {
+    "quiz": null,
+    "table": {
+      "row_order_matters": true
+    },
+    "io_tests": null,
+    "max_score": 1,
+    "penalties": {
+      "wrong_answer": 0,
+      "extra_wrong_mc": 0,
+      "missing_answer": 0
+    },
+    "auto_check": true,
+    "diagnostic": false,
+    "turtle_sim": null,
+    "text_answer": null,
+    "scoring_mode": "all_or_nothing",
+    "short_answer": {
+      "regex": null,
+      "use_regex": false,
+      "normalization": [
+        "trim",
+        "lower",
+        "strip_punctuation",
+        "collapse_spaces"
+      ],
+      "accepted_answers": [
+        {
+          "score": 1,
+          "value": "351261495 183235\\n3212614035 1675855\\n3412614645 1780185\\n3712414275 1936575\\n3912414885 2040905"
+        }
+      ]
+    },
+    "partial_rules": [],
+    "correct_options": [],
+    "grading_criteria": null,
+    "partial_auto_check": false,
+    "requires_attachment": false,
+    "custom_scoring_config": null,
+    "manual_review_required": false
+  }
+}

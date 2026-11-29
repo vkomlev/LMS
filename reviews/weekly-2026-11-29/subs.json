@@ -1,0 +1,38 @@
+{
+ "14030": [
+  {
+   "id": 64689,
+   "task_id": 14030,
+   "is_correct": false,
+   "answer_json": {
+    "type": "TBL_COM",
+    "task_id": null,
+    "response": {
+     "meta": null,
+     "text": null,
+     "value": "1103299319 1693\n1103322107 16187\n1103328547 3169\n1103342477 16931\n1103356367 1601",
+     "comment": "def is_prime(n):\n    if n < 2:\n        return False\n    if n == 2:\n        return True\n    if n % 2 == 0:\n        return False\n    d = 3\n    while d * d <= n:\n        if n % d == 0:\n            return False\n        d += 2\n    return True\n\n\ndef has_16(n):\n    return \"16\" in str(n)\n\nprimes_with_16 = []\nfor p in range(2, 1_000_000):\n    if has_16(p) and is_prime(p):\n        primes_with_16.append(p)\nres = []\nlimit = 1_103_285_717\n\n\nfor i, p in enumerate(primes_with_16):\n    for q in primes_with_16[i:]:\n        N = p * q\n        if N > limit:\n            res.append((N, p))\n            break\n\nres.sort()\nres = res[:5]\n\nfor n, p in res:\n    print(n, p)",
+     "selected_option_ids": null
+    },
+    "external_uid": null
+   }
+  },
+  {
+   "id": 64691,
+   "task_id": 14030,
+   "is_correct": false,
+   "answer_json": {
+    "type": "TBL_COM",
+    "task_id": null,
+    "response": {
+     "meta": null,
+     "text": null,
+     "value": "1103299319 1693\n1103309477 1693\n1103322107 16187\n1103323021 1693\n1103328547 3169",
+     "comment": "def is_prime(n):\n    if n < 2:\n        return False\n    if n == 2:\n        return True\n    if n % 2 == 0:\n        return False\n    d = 3\n    while d * d <= n:\n        if n % d == 0:\n            return False\n        d += 2\n    return True\n\n\ndef count_16(n):\n    return str(n).count(\"16\")\n\n\ndef ok_prime(p):\n    return is_prime(p) and count_16(p) == 1\n\n\nprimes = [p for p in range(2, 1_000_000) if ok_prime(p)]\n\nlimit = 1_103_285_717\ncandidates = []\n\nfor p in primes:\n    min_q = max(p, (limit // p) + 1)\n    for q in primes:\n        if q < min_q:\n            continue\n        N = p * q\n        if N > limit:\n            candidates.append((N, p))\n            if N > limit * 2:\n                break\n\ncandidates.sort()\nseen = set()\nres = []\nfor N, p in candidates:\n    if N not in seen:\n        seen.add(N)\n        res.append((N, p))\n    if len(res) == 5:\n        break\n\nfor N, p in res:\n    print(N, p)",
+     "selected_option_ids": null
+    },
+    "external_uid": null
+   }
+  }
+ ]
+}

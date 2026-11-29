@@ -1,0 +1,1550 @@
+[
+ {
+  "task_id": 4801,
+  "val": null,
+  "users": 11,
+  "n": 15
+ },
+ {
+  "task_id": 3812,
+  "val": "10",
+  "users": 10,
+  "n": 10
+ },
+ {
+  "task_id": 4809,
+  "val": "15",
+  "users": 10,
+  "n": 11
+ },
+ {
+  "task_id": 334,
+  "val": null,
+  "users": 9,
+  "n": 9
+ },
+ {
+  "task_id": 326,
+  "val": null,
+  "users": 8,
+  "n": 9
+ },
+ {
+  "task_id": 3822,
+  "val": "24",
+  "users": 8,
+  "n": 8
+ },
+ {
+  "task_id": 4832,
+  "val": null,
+  "users": 8,
+  "n": 10
+ },
+ {
+  "task_id": 4786,
+  "val": "М9",
+  "users": 7,
+  "n": 7
+ },
+ {
+  "task_id": 2337,
+  "val": "M20",
+  "users": 6,
+  "n": 6
+ },
+ {
+  "task_id": 4554,
+  "val": "3153",
+  "users": 6,
+  "n": 6
+ },
+ {
+  "task_id": 4835,
+  "val": null,
+  "users": 6,
+  "n": 10
+ },
+ {
+  "task_id": 55,
+  "val": "-0.9524",
+  "users": 5,
+  "n": 6
+ },
+ {
+  "task_id": 125,
+  "val": null,
+  "users": 5,
+  "n": 6
+ },
+ {
+  "task_id": 169,
+  "val": null,
+  "users": 5,
+  "n": 8
+ },
+ {
+  "task_id": 193,
+  "val": null,
+  "users": 5,
+  "n": 6
+ },
+ {
+  "task_id": 202,
+  "val": null,
+  "users": 5,
+  "n": 10
+ },
+ {
+  "task_id": 290,
+  "val": "[1, 9, 25, 49, 81]",
+  "users": 5,
+  "n": 5
+ },
+ {
+  "task_id": 382,
+  "val": null,
+  "users": 5,
+  "n": 6
+ },
+ {
+  "task_id": 4809,
+  "val": "8",
+  "users": 5,
+  "n": 5
+ },
+ {
+  "task_id": 10010,
+  "val": null,
+  "users": 5,
+  "n": 7
+ },
+ {
+  "task_id": 121,
+  "val": "130",
+  "users": 4,
+  "n": 5
+ },
+ {
+  "task_id": 155,
+  "val": null,
+  "users": 4,
+  "n": 5
+ },
+ {
+  "task_id": 158,
+  "val": null,
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 163,
+  "val": null,
+  "users": 4,
+  "n": 6
+ },
+ {
+  "task_id": 187,
+  "val": "3\n25 на 8 нацело не делится.",
+  "users": 4,
+  "n": 5
+ },
+ {
+  "task_id": 281,
+  "val": "['banana', 'pineapple', 'grape', 'pear']",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 305,
+  "val": null,
+  "users": 4,
+  "n": 5
+ },
+ {
+  "task_id": 329,
+  "val": null,
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 376,
+  "val": null,
+  "users": 4,
+  "n": 7
+ },
+ {
+  "task_id": 2138,
+  "val": "999",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 2152,
+  "val": "769",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 2171,
+  "val": "8",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 2206,
+  "val": "yxz",
+  "users": 4,
+  "n": 5
+ },
+ {
+  "task_id": 2333,
+  "val": "23",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 2337,
+  "val": "20",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 2362,
+  "val": "xzyw",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 3024,
+  "val": "30",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 3275,
+  "val": "722000",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 3451,
+  "val": "00110111",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 3812,
+  "val": "101",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 4804,
+  "val": null,
+  "users": 4,
+  "n": 5
+ },
+ {
+  "task_id": 4805,
+  "val": "АСАСА",
+  "users": 4,
+  "n": 4
+ },
+ {
+  "task_id": 101,
+  "val": null,
+  "users": 3,
+  "n": 5
+ },
+ {
+  "task_id": 102,
+  "val": null,
+  "users": 3,
+  "n": 4
+ },
+ {
+  "task_id": 121,
+  "val": "129",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 123,
+  "val": null,
+  "users": 3,
+  "n": 5
+ },
+ {
+  "task_id": 129,
+  "val": null,
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 137,
+  "val": "П о рограммирование на Python это весело и полезн",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 165,
+  "val": null,
+  "users": 3,
+  "n": 5
+ },
+ {
+  "task_id": 175,
+  "val": "10 7\n8 6\n4 9",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 187,
+  "val": "3\n25 на 8 нацело не делится",
+  "users": 3,
+  "n": 4
+ },
+ {
+  "task_id": 196,
+  "val": null,
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 199,
+  "val": null,
+  "users": 3,
+  "n": 4
+ },
+ {
+  "task_id": 201,
+  "val": null,
+  "users": 3,
+  "n": 8
+ },
+ {
+  "task_id": 208,
+  "val": null,
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 216,
+  "val": "123456789",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 291,
+  "val": "[3, 6, 9]",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 296,
+  "val": "['x', 'w']",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 301,
+  "val": "19",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 311,
+  "val": null,
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 318,
+  "val": "['apple', 'banana', 'grape', 'kiwi', 'orange']",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2115,
+  "val": "21",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2135,
+  "val": "941661",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2135,
+  "val": "15",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2150,
+  "val": "145",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2173,
+  "val": "14",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2188,
+  "val": "12",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2281,
+  "val": "166",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2285,
+  "val": "2055",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2331,
+  "val": "980",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2332,
+  "val": "1731",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2335,
+  "val": "1397,2",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2336,
+  "val": "2980555",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 2348,
+  "val": "102",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 3320,
+  "val": "12",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 3760,
+  "val": "20",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 3760,
+  "val": "16",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 3794,
+  "val": "16",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 3812,
+  "val": "3",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 3822,
+  "val": "20",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 4108,
+  "val": "34",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 4108,
+  "val": "38",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 4551,
+  "val": "yxzw",
+  "users": 3,
+  "n": 4
+ },
+ {
+  "task_id": 4554,
+  "val": "1151",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 4739,
+  "val": null,
+  "users": 3,
+  "n": 5
+ },
+ {
+  "task_id": 4787,
+  "val": "Бекон сырокопченый",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 4788,
+  "val": "4,94",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 4789,
+  "val": "11467300",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 4888,
+  "val": null,
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 4999,
+  "val": null,
+  "users": 3,
+  "n": 4
+ },
+ {
+  "task_id": 6774,
+  "val": "9",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 6806,
+  "val": "101",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 6806,
+  "val": "2",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 6891,
+  "val": "20",
+  "users": 3,
+  "n": 4
+ },
+ {
+  "task_id": 9483,
+  "val": "24",
+  "users": 3,
+  "n": 3
+ },
+ {
+  "task_id": 55,
+  "val": "1.0472",
+  "users": 2,
+  "n": 4
+ },
+ {
+  "task_id": 58,
+  "val": "10 4164",
+  "users": 2,
+  "n": 4
+ },
+ {
+  "task_id": 78,
+  "val": "6",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 85,
+  "val": "u~ymts",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 97,
+  "val": null,
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 100,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 104,
+  "val": null,
+  "users": 2,
+  "n": 4
+ },
+ {
+  "task_id": 109,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 111,
+  "val": "Привет Анастасия Иноземцева\nЗдравствуйте Иноземцева Анастасия",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 111,
+  "val": "Привет Анастасия Иноземцева\nЗдравствуй Анастасия Иноземцева",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 117,
+  "val": "216\n6570\n432\n1080",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 119,
+  "val": "1051278249.0",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 134,
+  "val": "оаивинPh оелиоз",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 137,
+  "val": "П о нзелоп и олесев отэ nohtyP ан еинавориммаргорП",
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 142,
+  "val": "Меня зовут Ан*ст*сия, мне 17 лет.\nН* в*шем счете 12345 руб.\nТемпер*тур* сегодня -15 гр*дусов Цельсия.\nК*р*к*тиц* к*р*бк*ется",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 149,
+  "val": "тарцор",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 157,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 170,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 177,
+  "val": "Год не является високосным.",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 177,
+  "val": "Год является високосным.\nГод является високосным.\nГод не является високосным.\nГод не является високосным.",
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 198,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 212,
+  "val": "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 213,
+  "val": "1\n3\n6\n10\n15\n21\n28\n36\n45\n55",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 214,
+  "val": "0 7 14 21 28 35 42 49 56 63 70",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 214,
+  "val": "7*1 7*2 7*3 7*4 7*5 7*6 7*7 7*8 7*9 7*10",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 226,
+  "val": "35",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 257,
+  "val": "[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 261,
+  "val": "[20, 40, 60, 80, 100]",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 262,
+  "val": "[30, 40, 50]",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 263,
+  "val": "[20, 50, 80]",
+  "users": 2,
+  "n": 5
+ },
+ {
+  "task_id": 263,
+  "val": "[30, 60]",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 267,
+  "val": "[1, 2, 99, 99, 99, 5, 6, 7]",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 279,
+  "val": "4",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 279,
+  "val": "[8, 14, 22, 18, 6]",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 286,
+  "val": "[2, 3, 4, 5, 6, 7, 8, 9, 10]",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 291,
+  "val": "[1, 2, 4, 5, 7, 8, 10]",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 294,
+  "val": "[4, 8, 9, 16, 25, 27, 36, 49, 81, 100, 125, 216, 343, 512, 729]",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 304,
+  "val": "set()",
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 310,
+  "val": "24",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 323,
+  "val": "['apple']",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 335,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 336,
+  "val": null,
+  "users": 2,
+  "n": 4
+ },
+ {
+  "task_id": 358,
+  "val": "87",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 362,
+  "val": "Германия: Берлин\nИспания: Мадрид\nРоссия: Москва\nФранция: Париж\nИталия: Рим",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 370,
+  "val": "{1: 4, 2: 3, 3: 3}",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2058,
+  "val": "3",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2065,
+  "val": "1986",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2066,
+  "val": "17",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2066,
+  "val": "64",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2070,
+  "val": "138",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2075,
+  "val": "100",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2091,
+  "val": "2295",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2126,
+  "val": "58",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2129,
+  "val": "10",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2135,
+  "val": "12355529",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2138,
+  "val": "65526",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2154,
+  "val": "127",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2173,
+  "val": "36",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2183,
+  "val": "553",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2188,
+  "val": "27",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2213,
+  "val": "95",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2226,
+  "val": "4783",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2256,
+  "val": "13",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2258,
+  "val": "3",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2281,
+  "val": "20",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2286,
+  "val": "5",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2322,
+  "val": "40",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2334,
+  "val": "100746",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2337,
+  "val": "1768",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2340,
+  "val": "13",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2342,
+  "val": "68",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2343,
+  "val": "12",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2347,
+  "val": "5",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2348,
+  "val": "57",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2362,
+  "val": "yxwz",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2363,
+  "val": "yxwz",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2364,
+  "val": "ywxz",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2839,
+  "val": "32",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2839,
+  "val": "33",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2991,
+  "val": "31",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 2991,
+  "val": "32",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3025,
+  "val": "xzwy",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3034,
+  "val": "512",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3112,
+  "val": "262",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3275,
+  "val": "51300",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3289,
+  "val": "84",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3320,
+  "val": "10800",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3320,
+  "val": "4500000",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3474,
+  "val": "42",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3478,
+  "val": "1842",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3760,
+  "val": "15",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3785,
+  "val": "3",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3794,
+  "val": "704342",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3794,
+  "val": "18",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3794,
+  "val": "354354",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3812,
+  "val": "001",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3814,
+  "val": "6",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3814,
+  "val": "2",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 3822,
+  "val": "21",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4108,
+  "val": "32",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4118,
+  "val": "100",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4129,
+  "val": "21",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4550,
+  "val": "26",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4552,
+  "val": "xwyz",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4555,
+  "val": "51",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4740,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4741,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4763,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4766,
+  "val": "4",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4783,
+  "val": "35097433",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4785,
+  "val": "2316013",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4786,
+  "val": "М14",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4802,
+  "val": null,
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 4809,
+  "val": "7",
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 4809,
+  "val": "4",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4818,
+  "val": "0b101101\n0b1101110\n0b100100010011\n0b110110000000",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4881,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4894,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4897,
+  "val": "24",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4900,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4920,
+  "val": "н е б о с к р е б",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4926,
+  "val": "13536",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4926,
+  "val": "13537",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4948,
+  "val": null,
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 4955,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4956,
+  "val": null,
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 4960,
+  "val": "65536",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4961,
+  "val": "2560",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4963,
+  "val": "16",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 4967,
+  "val": "4",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 5002,
+  "val": null,
+  "users": 2,
+  "n": 4
+ },
+ {
+  "task_id": 5007,
+  "val": "8",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 5009,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 5039,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 5077,
+  "val": "2",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6238,
+  "val": null,
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6310,
+  "val": "8",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6541,
+  "val": null,
+  "users": 2,
+  "n": 4
+ },
+ {
+  "task_id": 6549,
+  "val": "11",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6605,
+  "val": "5",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6609,
+  "val": "1",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6622,
+  "val": "4",
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 6777,
+  "val": "12",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6781,
+  "val": "10",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6783,
+  "val": "12",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6813,
+  "val": "*",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 6845,
+  "val": "1111011",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9478,
+  "val": "12",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9501,
+  "val": "111101",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9513,
+  "val": "11",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9513,
+  "val": "16",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9516,
+  "val": "542",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9516,
+  "val": "620",
+  "users": 2,
+  "n": 3
+ },
+ {
+  "task_id": 9524,
+  "val": "1640",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9524,
+  "val": "3476",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9524,
+  "val": "516043",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9524,
+  "val": "94894",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9524,
+  "val": "1000511",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 9556,
+  "val": "xzyw",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 10368,
+  "val": "5",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 10377,
+  "val": "8\nКаждый знать желает охотник где сидит фазан",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 10378,
+  "val": "Молоко      89.9    3\n25",
+  "users": 2,
+  "n": 2
+ },
+ {
+  "task_id": 14010,
+  "val": "96",
+  "users": 2,
+  "n": 2
+ }
+]
