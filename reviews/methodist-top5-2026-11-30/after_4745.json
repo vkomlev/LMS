@@ -1,0 +1,40 @@
+{
+  "code": null,
+  "stem": "<p>Какие признаки помогают сопоставить вершины графа и номера в таблице при «неоднозначном соотнесении»? Выберите все верные. Признак засчитывается, даже если сам по себе он сужает круг кандидатов, а не определяет вершину однозначно.</p>",
+  "tags": null,
+  "type": "MC",
+  "media": null,
+  "title": "Признаки сопоставления вершин графа",
+  "prompt": null,
+  "options": [
+    {
+      "id": "A",
+      "text": "Степень вершины (число связей — первый шаг сопоставления)",
+      "is_active": true,
+      "explanation": ""
+    },
+    {
+      "id": "B",
+      "text": "С какими соседними вершинами она соединена (смежность)",
+      "is_active": true,
+      "explanation": ""
+    },
+    {
+      "id": "C",
+      "text": "Цвет линий на рисунке",
+      "is_active": true,
+      "explanation": ""
+    },
+    {
+      "id": "D",
+      "text": "Порядок букв в алфавите",
+      "is_active": true,
+      "explanation": ""
+    }
+  ],
+  "has_hints": false,
+  "course_uid": "wp:zadanie-1-ege-po-informatike-informatsionnye-modeli",
+  "hints_text": [],
+  "hints_video": [],
+  "difficulty_code": null
+}

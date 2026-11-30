@@ -1,0 +1,24 @@
+{
+  "code": null,
+  "stem": "<p><strong>Файл к заданию:</strong> <a href=\"/api/v1/media/417a913b4183620a10294054feb9900a9b978eca62d766c69865cdf7092441f4.ods\" target=\"_blank\" rel=\"noopener noreferrer\">3.ods</a></p>\n<p>ЕГКР 13.12.25 В файле приведён фрагмент базы данных «Театр» о продаже билетов в театр города. База данных состоит из трёх таблиц.<br>Используя информацию из приведённой базы данных, определите общую сумму (в рублях), вырученную за билеты на все комедии А.П. Чехова, проданные посетителям-детям по тарифу дневного или утреннего спектакля летнего сезона.<br>В ответе запишите только число.</p>",
+  "tags": null,
+  "type": "SA_COM",
+  "media": null,
+  "title": "Сумма билетов на комедии Чехова",
+  "prompt": null,
+  "options": null,
+  "has_hints": true,
+  "course_uid": "wp:ege-po-informatike-zadanie-3-bazy-dannyh-v-excel",
+  "hints_text": [],
+  "hints_video": [
+    "https://vk.com/video-53400615_456240658",
+    "https://vk.com/video-53400615_456240937"
+  ],
+  "difficulty_code": null,
+  "has_attached_file": true,
+  "attached_file_paths": [
+    "/api/v1/media/417a913b4183620a10294054feb9900a9b978eca62d766c69865cdf7092441f4.ods"
+  ],
+  "source_tg_global_uid": "tg_parser:1701256430:941",
+  "manual_review_required": true
+}

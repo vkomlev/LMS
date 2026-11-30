@@ -1,0 +1,173 @@
+{
+ "4784": {
+  "code": null,
+  "stem": "<p><strong>Файл:</strong> <a href=\"/api/v1/media/dfb085384c847cea1ba85b5416635b382fe148aaefabb9d30698a33a89296fad.zip\">скачать 3.zip</a> — три листа: <em>Движение_товаров</em>, <em>Товар</em>, <em>Магазин</em>.</p><p>Постройте сводную таблицу «Выручка по магазинам» (строки — ID магазина, значения — сумма поля «Сумма», тип «Продажа»). Отсортируйте по убыванию. Какой магазин занимает <strong>1-е место</strong>?</p>",
+  "tags": null,
+  "type": "SC",
+  "media": null,
+  "title": "Выручка магазинов по продажам",
+  "prompt": null,
+  "options": [
+   {
+    "id": "A",
+    "text": "M1",
+    "is_active": true,
+    "explanation": ""
+   },
+   {
+    "id": "B",
+    "text": "M5",
+    "is_active": true,
+    "explanation": ""
+   },
+   {
+    "id": "C",
+    "text": "M10",
+    "is_active": true,
+    "explanation": ""
+   },
+   {
+    "id": "D",
+    "text": "M15",
+    "is_active": true,
+    "explanation": ""
+   }
+  ],
+  "has_hints": true,
+  "course_uid": "wp:ege-po-informatike-zadanie-3-bazy-dannyh-v-excel",
+  "hints_text": [],
+  "hints_video": [
+   "https://vk.com/video-53400615_456240936"
+  ],
+  "difficulty_code": null,
+  "has_attached_file": true,
+  "attached_file_paths": [
+   "/api/v1/media/dfb085384c847cea1ba85b5416635b382fe148aaefabb9d30698a33a89296fad.zip"
+  ]
+ },
+ "300": {
+  "code": null,
+  "stem": "Ученик хотел найти элементы, которые встречаются РОВНО в одном из множеств `a` и `b`, но результат оказался неверным:\n\n```python\na = {1, 2, 3, 4}\nb = {3, 4, 5, 6}\nresult = a & b\nprint(sorted(result))\n```\n\nКакой вариант строки `result = a & b` даст нужный результат?",
+  "tags": null,
+  "type": "SC",
+  "media": null,
+  "table": null,
+  "title": "Исправление симметрической разности множеств",
+  "prompt": null,
+  "scales": null,
+  "options": [
+   {
+    "id": "A",
+    "text": "result = a & b",
+    "is_active": true,
+    "explanation": null
+   },
+   {
+    "id": "B",
+    "text": "result = a ^ b",
+    "is_active": true,
+    "explanation": null
+   },
+   {
+    "id": "C",
+    "text": "result = a | b",
+    "is_active": true,
+    "explanation": null
+   },
+   {
+    "id": "D",
+    "text": "result = a - b",
+    "is_active": true,
+    "explanation": null
+   }
+  ],
+  "has_hints": false,
+  "course_uid": null,
+  "hints_text": [],
+  "hints_video": [],
+  "difficulty_code": null
+ },
+ "3038": {
+  "code": null,
+  "stem": "<p><strong>Файл к заданию:</strong> <a href=\"/api/v1/media/417a913b4183620a10294054feb9900a9b978eca62d766c69865cdf7092441f4.ods\" target=\"_blank\" rel=\"noopener noreferrer\">3.ods</a></p>\n<p>ЕГКР 13.12.25 В файле приведён фрагмент базы данных «Театр» о продаже билетов в театр города. База данных состоит из трёх таблиц.<br>Используя информацию из приведённой базы данных, определите общую сумму (в рублях), вырученную за билеты на все комедии А.П. Чехова, проданные посетителям-детям по тарифу дневного или утреннего спектакля летнего сезона.<br>В ответе запишите только число.</p>",
+  "tags": null,
+  "type": "SA_COM",
+  "media": null,
+  "title": "Сумма билетов на комедии Чехова",
+  "prompt": null,
+  "options": null,
+  "has_hints": true,
+  "course_uid": "wp:ege-po-informatike-zadanie-3-bazy-dannyh-v-excel",
+  "hints_text": [],
+  "hints_video": [
+   "https://vk.com/video-53400615_456240658",
+   "https://vk.com/video-53400615_456240937"
+  ],
+  "difficulty_code": null,
+  "has_attached_file": true,
+  "attached_file_paths": [
+   "/api/v1/media/417a913b4183620a10294054feb9900a9b978eca62d766c69865cdf7092441f4.ods"
+  ],
+  "source_tg_global_uid": "tg_parser:1701256430:941",
+  "manual_review_required": true
+ },
+ "299": {
+  "code": null,
+  "stem": "Создайте множество, содержащее первые 10 простых чисел. Затем\nдобавьте в него все простые числа в диапазоне от 11 до 20\nвключительно (используйте метод `add` или `update` для\nобъединения).\n\nВыведите результат в отсортированном виде через\n`print(sorted(...))`.\n\nПоместите вывод в поле «Ответ».\n",
+  "tags": null,
+  "type": "SA_COM",
+  "media": null,
+  "title": "Объединение множеств простых чисел",
+  "prompt": null,
+  "options": null,
+  "has_hints": true,
+  "course_uid": null,
+  "hints_text": [
+   "Помни, что 1 не простое число — в множество её класть не нужно. Числа из второго диапазона добавляй методом add или update, как требует условие."
+  ],
+  "hints_video": [
+   "https://vk.com/video-53400615_456240035"
+  ],
+  "difficulty_code": null
+ },
+ "4745": {
+  "code": null,
+  "stem": "<p>Какие признаки помогают сопоставить вершины графа и номера в таблице при «неоднозначном соотнесении»? Выберите все верные.</p>",
+  "tags": null,
+  "type": "MC",
+  "media": null,
+  "title": "Признаки сопоставления вершин графа",
+  "prompt": null,
+  "options": [
+   {
+    "id": "A",
+    "text": "Степень вершины (число связей)",
+    "is_active": true,
+    "explanation": ""
+   },
+   {
+    "id": "B",
+    "text": "С какими соседними вершинами она соединена (смежность)",
+    "is_active": true,
+    "explanation": ""
+   },
+   {
+    "id": "C",
+    "text": "Цвет линий на рисунке",
+    "is_active": true,
+    "explanation": ""
+   },
+   {
+    "id": "D",
+    "text": "Порядок букв в алфавите",
+    "is_active": true,
+    "explanation": ""
+   }
+  ],
+  "has_hints": false,
+  "course_uid": "wp:zadanie-1-ege-po-informatike-informatsionnye-modeli",
+  "hints_text": [],
+  "hints_video": [],
+  "difficulty_code": null
+ }
+}

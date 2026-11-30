@@ -1,0 +1,46 @@
+{
+  "code": null,
+  "stem": "<p><strong>Файл:</strong> <a href=\"/api/v1/media/dfb085384c847cea1ba85b5416635b382fe148aaefabb9d30698a33a89296fad.zip\">скачать 3.zip</a> — три листа: <em>Движение_товаров</em>, <em>Товар</em>, <em>Магазин</em>.</p><p>Постройте сводную таблицу «Выручка по магазинам» (строки — ID магазина, значения — выручка: сумма произведений «Количество упаковок, шт.» × «Цена руб./шт.» (создайте в данных вычисляемый столбец «Сумма»), тип операции «Продажа»). Отсортируйте сводную по убыванию выручки. Какой магазин занимает <strong>1-е место (максимальная выручка)</strong>?</p>",
+  "tags": null,
+  "type": "SC",
+  "media": null,
+  "title": "Выручка магазинов по продажам",
+  "prompt": null,
+  "options": [
+    {
+      "id": "A",
+      "text": "M1",
+      "is_active": true,
+      "explanation": ""
+    },
+    {
+      "id": "B",
+      "text": "M5",
+      "is_active": true,
+      "explanation": ""
+    },
+    {
+      "id": "C",
+      "text": "M10",
+      "is_active": true,
+      "explanation": ""
+    },
+    {
+      "id": "D",
+      "text": "M15",
+      "is_active": true,
+      "explanation": ""
+    }
+  ],
+  "has_hints": true,
+  "course_uid": "wp:ege-po-informatike-zadanie-3-bazy-dannyh-v-excel",
+  "hints_text": [],
+  "hints_video": [
+    "https://vk.com/video-53400615_456240936"
+  ],
+  "difficulty_code": null,
+  "has_attached_file": true,
+  "attached_file_paths": [
+    "/api/v1/media/dfb085384c847cea1ba85b5416635b382fe148aaefabb9d30698a33a89296fad.zip"
+  ]
+}
