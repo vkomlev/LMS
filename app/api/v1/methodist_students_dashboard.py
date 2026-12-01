@@ -3,18 +3,32 @@
 Период задаётся календарными датами по МСК (`to` включительно); отклонения
 считаются к прошлому периоду той же длительности и к среднему по группе.
 Формулы — в задаче tsk-1516 и docstring сервиса.
+
+tsk-1571: детализация по ученику — `GET /students-dashboard/{student_id}`
+(ранг/персентиль/медиана по когорте + родительские блоки сводки). Гейт
+methodist|admin|teacher: teacher — только свой ученик (тот же
+`can_edit_progress`, что у `/students/{id}/dashboard`).
 """
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_async_db, require_role
-from app.services import methodist_students_dashboard_service as svc
+from app.schemas.student_dashboard import StudentDashboardRead
+from app.services import (
+    manual_progress_service,
+    methodist_students_dashboard_service as svc,
+    roles_service,
+    student_dashboard_service,
+)
+from app.services.methodist_students_dashboard_service import MSK
 
 router = APIRouter(
     prefix="/methodist", tags=["methodist_students_dashboard"],
@@ -130,3 +144,119 @@ async def get_students_dashboard(
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     return StudentsDashboardRead(**data)
+
+
+# tsk-1571: детальный экран — методист/admin любого, teacher только своего.
+_DETAIL_GATE = require_role("methodist", "admin", "teacher")
+
+
+class RankRead(BaseModel):
+    """Место ученика по одной метрике: ранг, размер когорты, перцентиль,
+    медиана и среднее когорты (tsk-1571, решение оператора 01.12)."""
+
+    rank: int
+    of: int
+    percentile: int
+    median: Optional[float] = None
+    group_average: Optional[float] = None
+
+
+class StudentDashboardDetailRead(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: str = Field(alias="from")
+    to: str
+    prev_from: str
+    prev_to: str
+    cohort_size: int
+    ranks: dict[str, Optional[RankRead]]
+    # Строка общего дашборда по выбранному ученику; None — у ученика не было
+    # активности за период (детальная сводка ниже при этом всё равно есть).
+    student: Optional[StudentDashboardRowRead] = None
+    # Родительские блоки сводки (тот же сервис, что /students/{id}/dashboard).
+    dashboard: StudentDashboardRead
+
+
+async def _ensure_detail_access(db: AsyncSession, current_user, student_id: int) -> None:
+    """methodist/admin — любой ученик; teacher — только свой (can_edit_progress).
+
+    Общий текст 403 для «нет роли» и «не свой ученик»: require_role уже
+    отсекла прочие роли, здесь не раскрываем детали ACL."""
+    if current_user.is_service:
+        return
+    roles = {r.lower().strip() for r in await roles_service.get_user_role_names(db, current_user.id)}
+    if roles & {"methodist", "admin"}:
+        return
+    if "teacher" in roles and await manual_progress_service.can_edit_progress(
+        db, current_user, student_id,
+    ):
+        return
+    raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Доступ к сводке этого ученика запрещён")
+
+
+@router.get("/students-dashboard/{student_id}", response_model=StudentDashboardDetailRead)
+async def get_student_dashboard_detail(
+    student_id: int,
+    from_: str = Query(..., alias="from", description="Начало периода, YYYY-MM-DD (МСК)"),
+    to: str = Query(..., description="Конец периода включительно, YYYY-MM-DD (МСК)"),
+    exclude_graduates_test: bool = Query(
+        default=True,
+        description="Скрыть учеников с активной подпиской «Выпускник»/«Test» (tsk-1535)",
+    ),
+    db: AsyncSession = Depends(get_async_db),
+    current_user=Depends(_DETAIL_GATE),
+) -> StudentDashboardDetailRead:
+    """Индивидуальная сводка: метрики дашборда + ранг в когорте + блоки
+    родительского дашборда (курсы, посещение, ДЗ, программа)."""
+    for value, name in ((from_, "from"), (to, "to")):
+        if not _DATE_RE.match(value):
+            raise HTTPException(400, f"{name} must be YYYY-MM-DD")
+    await _ensure_detail_access(db, current_user, student_id)
+
+    exists = (
+        await db.execute(text("SELECT 1 FROM users WHERE id = :id"), {"id": student_id})
+    ).scalar()
+    if not exists:
+        raise HTTPException(404, "student not found")
+
+    # Когорта целиком (без student_id-фильтра — иначе ранг не посчитать);
+    # та же функция, что у списка, тяжёлые расчёты не дублируются.
+    try:
+        data = await svc.get_students_dashboard(
+            db, from_date=from_, to_date=to,
+            exclude_graduates_test=exclude_graduates_test,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    row = next(
+        (r for r in data["students"] if r["student_id"] == student_id), None,
+    )
+    ranks = svc.compute_ranks(data["students"], data["group_average"], student_id)
+
+    # Родительские блоки — существующий сервис периодного дашборда; границы
+    # те же МСК-даты, конвертируем в tz-aware интервал [from, to+1day).
+    d_from = datetime.strptime(from_, "%Y-%m-%d").date()
+    d_to = datetime.strptime(to, "%Y-%m-%d").date()
+    period_from = datetime.combine(d_from, datetime.min.time(), tzinfo=MSK)
+    period_to = datetime.combine(d_to, datetime.min.time(), tzinfo=MSK) + timedelta(days=1)
+    detail = await student_dashboard_service.get_student_dashboard(
+        db,
+        student_id=student_id,
+        period_from=period_from,
+        period_to=period_to,
+        viewer_is_staff=True,
+    )
+
+    return StudentDashboardDetailRead(
+        **{
+            "from": from_,
+            "to": to,
+            "prev_from": data["prev_from"],
+            "prev_to": data["prev_to"],
+            "cohort_size": len(data["students"]),
+            "ranks": ranks,
+            "student": row,
+            "dashboard": detail,
+        },
+    )

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import statistics
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -434,3 +435,69 @@ async def get_students_dashboard(
         "students": students,
         "group_average": group,
     }
+
+
+# tsk-1571: метрики, по которым детальный экран показывает «место среди
+# учеников». Значение — accessor к строке дашборда; направление «выше лучше»
+# у всех четырёх, поэтому отдельного флага нет. Помощь/подсказки сюда НЕ
+# входят: это счётчики, а не доли — зависят от нагрузки и читались бы как
+# «чем меньше, тем лучше».
+RANK_METRICS: dict[str, Any] = {
+    "attendance": lambda s: s["attendance"]["rate"],
+    "first_try": lambda s: s["difficulty"]["first_try_rate"],
+    "pace": lambda s: s["pace"]["solved_per_week"],
+    "homework": lambda s: s["homework"]["on_time_rate"],
+}
+
+# group_average-поле для каждой метрики ранга (контекст «среднее по группе»
+# рядом с медианой — то же поле, что и в шапках колонок общего дашборда).
+_RANK_GROUP_KEYS: dict[str, str] = {
+    "attendance": "attendance_rate",
+    "first_try": "first_try_rate",
+    "pace": "solved_per_week",
+    "homework": "on_time_rate",
+}
+
+
+def compute_ranks(
+    students: list[dict[str, Any]],
+    group_average: dict[str, Any],
+    student_id: int,
+) -> dict[str, Optional[dict[str, Any]]]:
+    """Ранг/персентиль/медиана ученика по когорте за период (tsk-1571).
+
+    Когорта по метрике — только ученики с не-None значением (у беззнаменательных
+    метрики «места» нет, и ставить их в хвост — искажать ранг). Ранг 1 — лучший
+    (по убыванию значения). Персентиль — доля когорты, которую ученик обгоняет;
+    при когорте из одного человека — 100, «сам с собой не соревнуется».
+    Медиана — по той же когорте, для интерпретации ранга без ПД чужих учеников
+    (чужие значения наружу не отдаются вообще).
+
+    :returns: имя метрики → блок ранга; None — у выбранного ученика метрика
+        не определена или когорта по ней пуста.
+    """
+    result: dict[str, Optional[dict[str, Any]]] = {}
+    for name, accessor in RANK_METRICS.items():
+        values = [accessor(s) for s in students]
+        values = [v for v in values if v is not None]
+        target_row = next(
+            (s for s in students if s["student_id"] == student_id), None,
+        )
+        target = accessor(target_row) if target_row is not None else None
+        if target is None or not values:
+            result[name] = None
+            continue
+        of = len(values)
+        # Позиция по убыванию: сколько значений СТРОГО лучше + 1. Совпадения
+        # дают одинаковый ранг (конкуренция рангов), для школьного дашборда
+        # этого достаточно, а «плотные» ранги 1,2,2,4 путают методиста.
+        rank = 1 + sum(1 for v in values if v > target)
+        percentile = round((of - rank) / (of - 1) * 100) if of > 1 else 100
+        result[name] = {
+            "rank": rank,
+            "of": of,
+            "percentile": percentile,
+            "median": round(statistics.median(values), 4),
+            "group_average": group_average.get(_RANK_GROUP_KEYS[name]),
+        }
+    return result

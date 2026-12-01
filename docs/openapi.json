@@ -52502,6 +52502,139 @@
         }
       }
     },
+    "/api/v1/methodist/students-dashboard/{student_id}": {
+      "get": {
+        "tags": [
+          "methodist_students_dashboard"
+        ],
+        "summary": "Get Student Dashboard Detail",
+        "description": "Индивидуальная сводка: метрики дашборда + ранг в когорте + блоки\nродительского дашборда (курсы, посещение, ДЗ, программа).",
+        "operationId": "get_student_dashboard_detail_api_v1_methodist_students_dashboard__student_id__get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "student_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Student Id"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Начало периода, YYYY-MM-DD (МСК)",
+              "title": "From"
+            },
+            "description": "Начало периода, YYYY-MM-DD (МСК)"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Конец периода включительно, YYYY-MM-DD (МСК)",
+              "title": "To"
+            },
+            "description": "Конец периода включительно, YYYY-MM-DD (МСК)"
+          },
+          {
+            "name": "exclude_graduates_test",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Скрыть учеников с активной подпиской «Выпускник»/«Test» (tsk-1535)",
+              "default": true,
+              "title": "Exclude Graduates Test"
+            },
+            "description": "Скрыть учеников с активной подпиской «Выпускник»/«Test» (tsk-1535)"
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentDashboardDetailRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/public/leads": {
       "post": {
         "tags": [
@@ -80127,6 +80260,52 @@
         "title": "QuizRules",
         "description": "Правила квиз-вопросов со шкалами (SC_Qw/MC_Qw, tsk-122, ADR-0003).\n\nБез `correct_options`: вместо проверки «верно/неверно» движок считает вклад\nпо шкалам из выбранных вариантов и пишет `task_result.scale_scores`."
       },
+      "RankRead": {
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "title": "Rank"
+          },
+          "of": {
+            "type": "integer",
+            "title": "Of"
+          },
+          "percentile": {
+            "type": "integer",
+            "title": "Percentile"
+          },
+          "median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "group_average": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Average"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rank",
+          "of",
+          "percentile"
+        ],
+        "title": "RankRead",
+        "description": "Место ученика по одной метрике: ранг, размер когорты, перцентиль,\nмедиана и среднее когорты (tsk-1571, решение оператора 01.12)."
+      },
       "RateReviewRequest": {
         "properties": {
           "understood": {
@@ -85142,6 +85321,68 @@
           "is_completed"
         ],
         "title": "StudentDashboardCourseRead"
+      },
+      "StudentDashboardDetailRead": {
+        "properties": {
+          "from": {
+            "type": "string",
+            "title": "From"
+          },
+          "to": {
+            "type": "string",
+            "title": "To"
+          },
+          "prev_from": {
+            "type": "string",
+            "title": "Prev From"
+          },
+          "prev_to": {
+            "type": "string",
+            "title": "Prev To"
+          },
+          "cohort_size": {
+            "type": "integer",
+            "title": "Cohort Size"
+          },
+          "ranks": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RankRead"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Ranks"
+          },
+          "student": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StudentDashboardRowRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dashboard": {
+            "$ref": "#/components/schemas/StudentDashboardRead"
+          }
+        },
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "prev_from",
+          "prev_to",
+          "cohort_size",
+          "ranks",
+          "dashboard"
+        ],
+        "title": "StudentDashboardDetailRead"
       },
       "StudentDashboardHomeworkRead": {
         "properties": {
