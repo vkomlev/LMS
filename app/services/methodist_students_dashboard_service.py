@@ -503,6 +503,11 @@ def compute_ranks(
             "rank": rank,
             "of": of,
             "percentile": percentile,
+            # tsk-1585: абсолютное значение самого ученика — то же число, из
+            # которого считался ранг (accessor к его строке), новых расчётов
+            # нет. Округление как у медианы, чтобы value и median читались
+            # одной точностью.
+            "value": round(target, 4),
             "median": round(statistics.median(values), 4),
             "group_average": group_average.get(_RANK_GROUP_KEYS[name]),
         }

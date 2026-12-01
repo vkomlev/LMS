@@ -48,8 +48,10 @@ def test_ranks_rank_percentile_median():
     ranks = svc.compute_ranks(students, group, 2)
 
     # attendance: когорта [1.0, 0.5], ученик 2 — хвост.
+    # tsk-1585: value — абсолютное значение самого ученика (0.5).
     assert ranks["attendance"] == {
         "rank": 2, "of": 2, "percentile": 0,
+        "value": 0.5,
         "median": 0.75, "group_average": 0.75,
     }
     # first_try: у ученика 2 None — метрики «места» нет.

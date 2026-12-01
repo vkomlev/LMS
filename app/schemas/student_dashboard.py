@@ -264,6 +264,9 @@ class StudentRankRead(BaseModel):
     rank: int
     of: int
     percentile: int
+    #: Абсолютное значение самого ученика (tsk-1585) — то же число, из
+    #: которого считался ранг; форматирует клиент под метрику (% / зад/нед).
+    value: Optional[float] = None
     median: Optional[float] = None
     group_average: Optional[float] = None
 

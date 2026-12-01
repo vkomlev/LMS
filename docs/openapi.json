@@ -80403,6 +80403,17 @@
             "type": "integer",
             "title": "Percentile"
           },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
           "median": {
             "anyOf": [
               {
@@ -80433,7 +80444,7 @@
           "percentile"
         ],
         "title": "RankRead",
-        "description": "Место ученика по одной метрике: ранг, размер когорты, перцентиль,\nмедиана и среднее когорты (tsk-1571, решение оператора 01.12)."
+        "description": "Место ученика по одной метрике: ранг, размер когорты, перцентиль,\nмедиана и среднее когорты (tsk-1571, решение оператора 01.12).\n`value` — абсолютное значение самого ученика (tsk-1585): то же число,\nиз которого считался ранг, новых расчётов не добавляет."
       },
       "RateReviewRequest": {
         "properties": {
@@ -86674,6 +86685,17 @@
           "percentile": {
             "type": "integer",
             "title": "Percentile"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
           },
           "median": {
             "anyOf": [

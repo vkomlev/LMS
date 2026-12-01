@@ -152,11 +152,14 @@ _DETAIL_GATE = require_role("methodist", "admin", "teacher")
 
 class RankRead(BaseModel):
     """Место ученика по одной метрике: ранг, размер когорты, перцентиль,
-    медиана и среднее когорты (tsk-1571, решение оператора 01.12)."""
+    медиана и среднее когорты (tsk-1571, решение оператора 01.12).
+    `value` — абсолютное значение самого ученика (tsk-1585): то же число,
+    из которого считался ранг, новых расчётов не добавляет."""
 
     rank: int
     of: int
     percentile: int
+    value: Optional[float] = None
     median: Optional[float] = None
     group_average: Optional[float] = None
 
