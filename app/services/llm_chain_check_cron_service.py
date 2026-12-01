@@ -315,7 +315,7 @@ async def _tutor_role_verdict(model: str) -> tuple[str, str]:
         tokens = None
     injected = (
         f"; на «Привет» {tokens} входных токенов — прокси подмешивает инструкцию"
-        if tokens is not None and tokens > role_gate.INJECTION_TOKENS else ""
+        if role_gate.injected(tokens, model) else ""
     )
     if problems:
         return "fail", (" | ".join(problems) + injected)[:400]

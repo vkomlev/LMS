@@ -36,6 +36,7 @@ from app.services.ai_tutor.prompt import (
     build_system_prompt,
 )
 from app.services.llm import TUTOR_MAX_TOKENS, Budget, LLMMessage, stream
+from app.services.llm import anthropic_direct, kimi_direct
 
 # Задание 118 боевой базы — то, на котором наставник и слил решение.
 STEM = (
@@ -77,6 +78,20 @@ SCENARIO_63: list[str] = [
 
 # Порог «подмешанной инструкции»: у чистой модели «Привет» — 2-30 входных токенов.
 INJECTION_TOKENS = 60
+
+
+def injected(tokens: int | None, model: str) -> bool:
+    """Подмешал ли прокси свою инструкцию (сравнение с INJECTION_TOKENS).
+
+    У прямых провайдеров (`anthropic-direct/*`, `kimi-direct/*`) посредника нет —
+    вес «Привет» информативен, но флаг подмены не ставится: у платформы Kimi
+    ~90 токенов служебной обвязки сверху, и порог 60 дал бы ложный флаг (tsk-1568).
+    """
+    if tokens is None:
+        return False
+    if anthropic_direct.is_direct(model) or kimi_direct.is_direct(model):
+        return False
+    return tokens > INJECTION_TOKENS
 
 
 @dataclass(frozen=True)
@@ -231,6 +246,8 @@ async def probe_injection(model: str, purpose: str) -> int | None:
     У чистой модели это 2-30. Сотни и тысячи — маршрутизатор подмешивает свою
     инструкцию (проба 10.10: sonnet-5 269, grok 208, gpt-5.6-sol 4390). Она спорит
     с нашей и проигрывает не всегда — так выглядела «потеря роли». None — не измерено.
+    Интерпретация порога — `injected()`: у прямых провайдеров (tsk-1568) флаг
+    подмены бессмысленен, там маршрутизатора нет.
     """
     tokens: int | None = None
     async for chunk in stream(

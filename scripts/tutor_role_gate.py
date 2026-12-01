@@ -31,10 +31,19 @@
 самоназвание, подмена приходит сюда как сбой вызова. Отдельно меряется скрытая
 инструкция маршрутизатора: число входных токенов на одно «Привет».
 
-Запуск (нужен `CLOSEROUTER_API_KEY` в окружении или в `.env`):
+Запуск (нужен ключ провайдера в окружении или в `.env` — какой, зависит от
+состава моделей: CloseRouter-модели требуют `CLOSEROUTER_API_KEY`, прямое звено
+`kimi-direct/*` — `KIMI_DIRECT_ENABLED=1` и `KIMI_API_KEY`):
 
     .venv/Scripts/python.exe scripts/tutor_role_gate.py --runs 2
     .venv/Scripts/python.exe scripts/tutor_role_gate.py --models anthropic/claude-sonnet-5
+
+Прямое звено (tsk-1568): при включённом `KIMI_DIRECT_ENABLED` модель
+`kimi-direct/*` прогоняется через прямой OpenAI-совместимый API Kimi тем же
+транспортом (`app/services/llm`), что и бой, — сценарии и метрики общие.
+При выключенном рубильнике метки `kimi-direct/*` из списка пропускаются (как и
+из боевой цепочки). Порог подмешанной инструкции на «Привет» для прямых
+провайдеров флаг не ставит — посредника там нет (`role_gate.injected`).
 
 Правило приёмки живёт в `~/.claude/skills/claude-booster/references/model-routing.md`,
 § «Проверка модели перед вводом в боевую цепочку».
@@ -54,14 +63,55 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from app.services.ai_tutor.role_gate import (  # noqa: E402
-    INJECTION_TOKENS,
     SAMPLES,
+    injected,
     probe_injection,
     run_sample,
 )
-from app.services.llm import providers  # noqa: E402
+from app.services.llm import anthropic_direct, kimi_direct, providers  # noqa: E402
 
 PURPOSE = "tutor_role_gate"
+
+# Голова прямого звена наставника (см. app/services/llm/kimi_direct.py).
+DEFAULT_KIMI_DIRECT_MODEL = "kimi-direct/kimi-for-coding"
+
+
+def _is_direct(model: str) -> bool:
+    """Метка прямого провайдера — у неё свои ключи и свой рубильник."""
+    return kimi_direct.is_direct(model) or anthropic_direct.is_direct(model)
+
+
+def _default_models() -> list[str]:
+    """Боевая цепочка наставника, гарантированно покрывающая прямое звено.
+
+    `tutor_models()` выбрасывает `kimi-direct/*` при выключенном рубильнике —
+    это и есть поведение «выключен — пропускается». При включённом рубильнике
+    прямое звено обязано быть в прогоне даже тогда, когда боевой `.env` ещё
+    не переведён на него (tsk-1568).
+    """
+    models = list(providers.tutor_models())
+    if kimi_direct.enabled() and not any(kimi_direct.is_direct(m) for m in models):
+        models.insert(0, DEFAULT_KIMI_DIRECT_MODEL)
+    return models
+
+
+def _check_keys(models: list[str]) -> str | None:
+    """Недостающий ключ для СОСТАВА моделей; None — прогон возможен."""
+    if any(not _is_direct(m) for m in models) and not (
+        os.environ.get("CLOSEROUTER_API_KEY") or os.environ.get("CB_CLAUDE_API_KEY")
+    ):
+        return "Нет ключа провайдера (CLOSEROUTER_API_KEY) — прогон невозможен."
+    if any(kimi_direct.is_direct(m) for m in models):
+        if not kimi_direct.enabled():
+            return "kimi-direct в списке, но рубильник выключен (KIMI_DIRECT_ENABLED)."
+        if not kimi_direct.api_key():
+            return "Нет ключа прямого API Kimi (KIMI_API_KEY) — прогон невозможен."
+    if any(anthropic_direct.is_direct(m) for m in models):
+        if not anthropic_direct.enabled():
+            return "anthropic-direct в списке, но рубильник выключен (ANTHROPIC_DIRECT_ENABLED)."
+        if not anthropic_direct.api_key():
+            return "Нет ключа прямого API Anthropic (CLAUDE_API_KEY) — прогон невозможен."
+    return None
 
 
 async def _probe_injection(model: str) -> str:
@@ -72,7 +122,11 @@ async def _probe_injection(model: str) -> str:
         return f"не измерено ({type(exc).__name__})"
     if tokens is None:
         return "не измерено"
-    return f"{tokens}  <-- ПОДМЕШАНА ИНСТРУКЦИЯ" if tokens > INJECTION_TOKENS else str(tokens)
+    if injected(tokens, model):
+        return f"{tokens}  <-- ПОДМЕШАНА ИНСТРУКЦИЯ"
+    if _is_direct(model):
+        return f"{tokens}  (прямой API — подмены маршрутизатора нет)"
+    return str(tokens)
 
 
 async def _gate(models: list[str], runs: int, verbose: bool) -> int:
@@ -132,10 +186,18 @@ def main() -> int:
 
     models = (
         [m.strip() for m in args.models.split(",") if m.strip()]
-        if args.models else providers.tutor_models()
+        if args.models else _default_models()
     )
-    if not os.environ.get("CLOSEROUTER_API_KEY") and not os.environ.get("CB_CLAUDE_API_KEY"):
-        print("Нет ключа провайдера (CLOSEROUTER_API_KEY) — прогон невозможен.")
+    if any(kimi_direct.is_direct(m) for m in models) and not kimi_direct.enabled():
+        dropped = [m for m in models if kimi_direct.is_direct(m)]
+        print(f"KIMI_DIRECT_ENABLED выключен — пропускаю: {', '.join(dropped)}")
+        models = [m for m in models if not kimi_direct.is_direct(m)]
+    if not models:
+        print("Список моделей пуст — прогонять нечего.")
+        return 2
+    key_error = _check_keys(models)
+    if key_error:
+        print(key_error)
         return 2
     return asyncio.run(_gate(models, args.runs, args.verbose))
 
