@@ -125,3 +125,58 @@ async def test_reversed_manual_payment_clears_the_flag(db, client):
 
     row = await _marketer_charge(client, token, env["student_id"])
     assert row["has_manual_payment"] is False
+
+
+async def test_manual_payment_id_follows_confirmed_manual_mark(db, client):
+    """tsk-1579: id ручного подтверждённого платежа отдаётся начислением —
+    маркетолог сбрасывает отметку прямо с экрана начислений. До отметки поле
+    пусто; после подтверждённой ручной отметки — равно id платежа; после
+    сброса (reverse) снова пусто, как и сам бейдж."""
+    env = await _setup(db, "mpid-manual", price=550000)
+    await _recalc(db, student_id=env["student_id"])
+    charge_id = await _charge_id(db, student_id=env["student_id"])
+    _, token = await _new_user(db, role="marketer", name="mpid-manual-m")
+
+    row = await _marketer_charge(client, token, env["student_id"])
+    assert row["manual_payment_id"] is None
+
+    marked = await _mark(
+        client, token, env["student_id"], charge_id=charge_id, amount_minor=200000
+    )
+    payment_id = marked.json()["id"]
+
+    row = await _marketer_charge(client, token, env["student_id"])
+    assert row["manual_payment_id"] == payment_id
+
+    reversed_resp = await client.post(
+        f"/api/v1/marketer/payments/{payment_id}/reverse",
+        json={"note": "перепутал сумму"},
+        headers=_auth(token),
+    )
+    assert reversed_resp.status_code == 200, reversed_resp.text
+
+    row = await _marketer_charge(client, token, env["student_id"])
+    assert row["manual_payment_id"] is None
+    assert row["has_manual_payment"] is False
+
+
+async def test_manual_payment_id_not_set_for_gateway(db, client):
+    """tsk-1579: шлюзовой платёж — не ручная отметка, сбрасывать нечего."""
+    env = await _setup(db, "mpid-gateway", price=550000)
+    await _recalc(db, student_id=env["student_id"])
+    _, token = await _new_user(db, role="marketer", name="mpid-gateway-m")
+
+    await payment_service.record_gateway_payment(
+        db,
+        student_id=env["student_id"],
+        group_id=env["group_id"],
+        period=PERIOD,
+        amount_minor=550000,
+        gateway="yookassa",
+        gateway_payment_id="mpid-gateway-txn-1",
+        paid_on=None,
+    )
+
+    row = await _marketer_charge(client, token, env["student_id"])
+    assert row["manual_payment_id"] is None
+    assert row["has_manual_payment"] is False

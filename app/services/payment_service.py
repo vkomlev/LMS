@@ -302,9 +302,9 @@ async def due_soon_notice(
 
 async def _totals_by_charge(
     db: AsyncSession, *, period: Optional[date] = None, student_id: Optional[int] = None
-) -> dict[tuple[int, int, date], tuple[int, int, bool]]:
-    """Подтверждено, ждёт решения и есть ли среди подтверждённого ручной платёж
-    — по каждому начислению разом.
+) -> dict[tuple[int, int, date], tuple[int, int, bool, Optional[int]]]:
+    """Подтверждено, ждёт решения, есть ли среди подтверждённого ручной платёж
+    и id этого платежа — по каждому начислению разом.
 
     Одним запросом на весь список: иначе экран начислений дал бы запрос на
     строку и разъехался бы по времени между строками.
@@ -325,7 +325,8 @@ async def _totals_by_charge(
                 SELECT student_id, group_id, period,
                        COALESCE(sum(amount_minor) FILTER (WHERE status = 'confirmed'), 0) AS paid,
                        COALESCE(sum(amount_minor) FILTER (WHERE status = 'pending'), 0) AS pending,
-                       bool_or(method = 'manual' AND status = 'confirmed') AS has_manual
+                       bool_or(method = 'manual' AND status = 'confirmed') AS has_manual,
+                       max(id) FILTER (WHERE method = 'manual' AND status = 'confirmed') AS manual_payment_id
                   FROM student_payment
                  -- CAST на параметре: у необязательного фильтра asyncpg иначе
                  -- не может вывести тип NULL и роняет запрос целиком.
@@ -339,7 +340,12 @@ async def _totals_by_charge(
         )
     ).all()
     return {
-        (r.student_id, r.group_id, r.period): (int(r.paid), int(r.pending), bool(r.has_manual))
+        (r.student_id, r.group_id, r.period): (
+            int(r.paid),
+            int(r.pending),
+            bool(r.has_manual),
+            r.manual_payment_id,
+        )
         for r in rows
     }
 
@@ -356,7 +362,7 @@ async def attach_payment_state(
     today = date.today()
     for row in charges:
         key = (row["student_id"], row["group_id"], row["period"])
-        paid, pending, has_manual = totals.get(key, (0, 0, False))
+        paid, pending, has_manual, manual_payment_id = totals.get(key, (0, 0, False, None))
         state = payment_state(
             total_minor=row["total_minor"],
             paid_minor=paid,
@@ -368,6 +374,12 @@ async def attach_payment_state(
         row["pending_minor"] = state.pending_minor
         row["overpaid_minor"] = state.overpaid_minor
         row["has_manual_payment"] = has_manual
+        # tsk-1579: id подтверждённого ручного платежа — чтобы маркетолог мог
+        # сбросить отметку прямо на экране начислений (тот же reverse, что в
+        # очереди платежей, tsk-1022). Сброшенный платёж сюда больше не попадает
+        # — фильтр тот же, что у has_manual. Если ручных подтверждённых несколько,
+        # берём последний по id: сброс снимает одну отметку, а не все.
+        row["manual_payment_id"] = manual_payment_id
         # tsk-1194: принят уход без оплаты — остаток уходит из долга в отдельное
         # число. Оплата, пришедшая позже, гасит остаток, и строка сама
         # становится оплаченной: отметку снимать не нужно.
@@ -450,7 +462,9 @@ async def list_student_charges(db: AsyncSession, *, student_id: int) -> list[dic
             manual_minor=r.manual_minor,
             adjustments_minor=int(r.adjustments_minor),
         )
-        paid, pending, _has_manual = totals.get((student_id, r.group_id, r.period), (0, 0, False))
+        paid, pending, _has_manual, _mp_id = totals.get(
+            (student_id, r.group_id, r.period), (0, 0, False, None)
+        )
         state = payment_state(
             total_minor=total,
             paid_minor=paid,

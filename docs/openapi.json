@@ -59975,6 +59975,17 @@
             "title": "Has Manual Payment",
             "default": false
           },
+          "manual_payment_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Payment Id"
+          },
           "written_off_minor": {
             "type": "integer",
             "title": "Written Off Minor",
