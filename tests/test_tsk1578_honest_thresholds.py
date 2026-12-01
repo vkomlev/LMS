@@ -353,3 +353,10 @@ async def test_ranks_in_dashboard_aggregates_only(db, client):
     assert pace_rank is not None
     assert 1 <= pace_rank["rank"] <= pace_rank["of"]
     assert 0 <= pace_rank["percentile"] <= 100
+    # Allowlist структуры (по ревью tsk-1578): в блоке ранга — только
+    # агрегаты, ни id, ни имён, ни чужих значений — схема response_model
+    # держит это на уровне контракта, тест — на уровне регрессии.
+    assert set(pace_rank.keys()) == {
+        "rank", "of", "percentile", "median", "group_average",
+    }
+    assert f"{_TAG}-rankpeer" not in resp.text, "имя пира просочилось в ранги"

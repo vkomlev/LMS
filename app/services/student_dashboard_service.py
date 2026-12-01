@@ -465,7 +465,13 @@ def _tercile_level(
         return "insufficient_data"
     if own_sample is not None and own_sample < min_own_sample:
         return "insufficient_data"
-    tie_share = sum(1 for v in peer_values if v == value) / len(peer_values)
+    # Сравнение с округлением до 4 знаков: свои и пировские значения считаются
+    # одинаковыми формулами, но у части метрик (напр. completion) в пути есть
+    # round(..., 4) — точное == могло бы развести математически равные
+    # значения (по ревью tsk-1578).
+    tie_share = (
+        sum(1 for v in peer_values if round(v, 4) == round(value, 4)) / len(peer_values)
+    )
     if tie_share >= 2 / 3:
         return "insufficient_data"
     rank = sum(1 for v in peer_values if v <= value) / len(peer_values)
