@@ -394,9 +394,15 @@ async def test_missed_level_cohort_is_union_of_own_courses(db, client):
     for i in range(3):
         peer_id, _ = await _new_user(db, role="student", name=f"peerB{i}")
         await _enroll_student(db, student_id=peer_id, course_id=course_b)
-        await _give_occurrence(peer_id, status="completed")
+        # tsk-1578: половина пиров с пропуском — иначе связка на нуле
+        # (доля пиров, равная значению ученика, >= 2/3) честно даёт
+        # insufficient_data, и тест перестаёт проверять объединение когорт.
+        await _give_occurrence(peer_id, status="no_show")
 
-    await _give_occurrence(student_id, status="completed")
+    # tsk-1578: у самого ученика >=3 прошедших занятий — при 1 занятии
+    # страж малой выборки теперь законно даёт insufficient_data.
+    for _ in range(3):
+        await _give_occurrence(student_id, status="completed")
 
     body = await _dashboard(client, token, student_id, now - timedelta(days=7), now)
     # Полная явка при непустой когорте >=5 (объединение 3+3) — классифицируется,

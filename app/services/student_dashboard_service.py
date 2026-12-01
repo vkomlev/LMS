@@ -63,6 +63,14 @@ tsk-460, reviews/2026-07-29-tsk460-solution-rules-leak.md): контракт Н�
   его собственного; ``rank < 1/3`` → ``worse``, ``< 2/3`` → ``average``, иначе
   ``better`` (для метрик, где "меньше — лучше", напр. доля пропусков, шкала
   инвертируется).
+- Стражи честности малых выборок (tsk-1578, решение оператора 2026-12-01,
+  после находки «1/1 посещение → Хуже сверстников»): собственная выборка
+  ``< 3`` (прошедшие занятия для ``missed_level``/``between_lessons_activity_level``,
+  выданные пункты для ``homework.level``) → ``insufficient_data``; связка
+  распределения (доля пиров со значением, равным собственному, ``>= 2/3``)
+  → ``insufficient_data``. Связка обязательна именно с инверсией шкалы:
+  масса когорты на оптимуме (0 пропусков) давала ранг >= 2/3 → сырой
+  ``better`` → инверсия → ``worse`` ученику с идеальным значением.
 - **Производительность.** СОБСТВЕННОЕ значение ученика — ВСЕГДА точное, тем же
   кодом, что и раньше (``percent``/``attendance``/``between_lessons`` не
   меняются). Для распределения КОГОРТЫ (только чтобы найти терцильные
@@ -97,6 +105,10 @@ from app.services import (
     retention_service,
 )
 from app.services.lesson_window_sql import in_lesson_sql
+# tsk-1578: вердикт темпа — те же пороги, что у дашборда методиста, одна
+# шкала на оба экрана; «место среди учеников» — общий расчёт рангов tsk-1571.
+from app.services import methodist_students_dashboard_service
+from app.services.methodist_students_dashboard_service import _pace_verdict
 from app.services.teacher_lesson_summary_service import (
     DONE_STATUSES,
     MANUAL_SOURCE,
@@ -419,6 +431,8 @@ def _tercile_level(
     higher_is_better: bool,
     cohort_size: int,
     min_cohort: int,
+    own_sample: Optional[int] = None,
+    min_own_sample: int = 3,
 ) -> str:
     """Классифицировать ``value`` относительно ``peer_values`` (tsk-504).
 
@@ -432,8 +446,27 @@ def _tercile_level(
     Ранг — доля пиров со значением ``<=`` собственного (не строгое
     неравенство: иначе ученик, равный ХУДШЕМУ пиру, ранжировался бы как 0-й
     ранг вместо честного "на уровне нижней трети").
+
+    Стражи честности малых выборок (tsk-1578, решение оператора 2026-12-01):
+
+    - ``own_sample`` (объём собственных данных за период: прошедшие занятия
+      для посещаемости/активности, выданные пункты для ДЗ) меньше
+      ``min_own_sample`` — ``insufficient_data``. Доля по одному-двум
+      занятиям почти бинарна (0 или 1/2) и неустойчива; терциль по ней —
+      ложная точность.
+    - Связка распределения: доля пиров, чьё значение РОВНО равно значению
+      ученика, >= 2/3 — ``insufficient_data``. Иначе инверсия шкалы для
+      «меньше = лучше» метрик штрафует ученика за равенство лучшим: при
+      массе когорты на оптимуме (0 пропусков) ранг максимален → сырой тир
+      «better» → после инверсии «worse» (наблюдение чипа tsk-1578 на проде:
+      все 26 учеников с нулём пропусков получали «Хуже сверстников»).
     """
     if value is None or cohort_size < min_cohort or not peer_values:
+        return "insufficient_data"
+    if own_sample is not None and own_sample < min_own_sample:
+        return "insufficient_data"
+    tie_share = sum(1 for v in peer_values if v == value) / len(peer_values)
+    if tie_share >= 2 / 3:
         return "insufficient_data"
     rank = sum(1 for v in peer_values if v <= value) / len(peer_values)
     if rank < 1 / 3:
@@ -1106,9 +1139,12 @@ async def get_student_dashboard(
     own_missed_ratio = (
         attendance["missed"] / attendance["planned"] if attendance["planned"] else None
     )
+    # tsk-1578: страж малой собственной выборки — при <3 прошедших занятиях
+    # доля пропусков почти бинарна, терциль по ней ложен.
     attendance["missed_level"] = _tercile_level(
         own_missed_ratio, list(missed_peer_ratios.values()),
         higher_is_better=False, cohort_size=len(global_peer_ids), min_cohort=min_cohort,
+        own_sample=attendance["attended"] + attendance["missed"],
     )
 
     # tsk-741: выполнение ДЗ — показатель того же уровня, что посещаемость и
@@ -1133,6 +1169,8 @@ async def get_student_dashboard(
     homework_level = _tercile_level(
         own_homework_ratio, list(homework_peer_ratios.values()),
         higher_is_better=True, cohort_size=len(global_peer_ids), min_cohort=min_cohort,
+        # tsk-1578: собственная выборка — сколько пунктов выдали за период.
+        own_sample=(own_homework_period or {}).get("total"),
     )
 
     activity_peer_values = await _bulk_between_lessons_activity(
@@ -1142,7 +1180,67 @@ async def get_student_dashboard(
     between_lessons_activity_level = _tercile_level(
         own_activity, list(activity_peer_values.values()),
         higher_is_better=True, cohort_size=len(global_peer_ids), min_cohort=min_cohort,
+        # tsk-1578: тот же страж периода, что у посещаемости: активность «между
+        # занятиями» при <3 занятиях — слишком короткая полоса для сравнения.
+        own_sample=attendance["attended"] + attendance["missed"],
     )
+
+    # tsk-1578: динамика периода — те же метрики за предыдущий равный по
+    # длине отрезок (окно сдвинуто на свою длину назад от period_from).
+    # Родитель видит не только «как сейчас», но и тренд: «посещаемость
+    # выросла на 8 п.п. к прошлому месяцу». Определения current/previous
+    # совпадают, иначе дельта на экране сравнивала бы разное.
+    length = period_to - period_from
+    prev_to = period_from - timedelta(microseconds=1)
+    prev_from = prev_to - length
+    prev_attendance = await _load_attendance(
+        db, student_id=student_id, period_from=prev_from, period_to=prev_to,
+        now=now, include_norm_diagnostics=False,
+    )
+    prev_period_total = await load_homework_window(
+        db, student_id=student_id, window_from=prev_from, window_to=prev_to,
+    )
+    prev_homework_period = (await homework_service.completion_for_students(
+        db, student_ids=[student_id], period_from=prev_from, period_to=prev_to,
+    )).get(student_id)
+
+    def _rate(num: Optional[float], den: Optional[float]) -> Optional[float]:
+        if not den:
+            return None
+        return round(num / den, 4)
+
+    dynamics = {
+        "attendance_rate": {
+            "current": _rate(attendance["attended"], attendance["planned"]),
+            "previous": _rate(prev_attendance["attended"], prev_attendance["planned"]),
+        },
+        "first_try_rate": {
+            "current": _rate(period_total["first_try"], period_total["tasks_completed"]),
+            "previous": _rate(prev_period_total["first_try"], prev_period_total["tasks_completed"]),
+        },
+        "homework_completion_rate": {
+            "current": _rate(
+                (own_homework_period or {}).get("done"),
+                (own_homework_period or {}).get("total"),
+            ),
+            "previous": _rate(
+                (prev_homework_period or {}).get("done"),
+                (prev_homework_period or {}).get("total"),
+            ),
+        },
+    }
+
+    # tsk-1578: вердикт темпа — падает/стабильно/ускоряется. Те же пороги,
+    # что у дашборда методиста (`_pace_verdict`): одна шкала вердикта на
+    # оба экрана, иначе методист и родитель увидели бы разное про темп.
+    weeks = length.total_seconds() / (7 * 24 * 3600)
+    solved_per_week = (
+        round(period_total["tasks_completed"] / weeks, 2) if weeks > 0 else None
+    )
+    prev_solved_per_week = (
+        round(prev_period_total["tasks_completed"] / weeks, 2) if weeks > 0 else None
+    )
+    pace_verdict = _pace_verdict(solved_per_week, prev_solved_per_week)
 
     # tsk-815: успевает ли ребёнок к экзамену. Единственный блок дашборда,
     # смотрящий ВПЕРЁД: остальные отвечают «что было за период». Считается тем
@@ -1240,6 +1338,23 @@ async def get_student_dashboard(
             "is_service": course_id in service_course_ids,
         })
 
+    # tsk-1578: «место среди учеников» — ранг/персентиль/медиана/среднее
+    # группы по когорте. Тот же расчёт, что у детальной сводки методиста
+    # (tsk-1571): один период — один ранг у всех зрителей. Внутрь общего
+    # ответа, а не отдельным эндпоинтом: гостевая ссылка `/p/{token}` ходит
+    # без сессии и отдельный гейтированный эндпоинт ей недоступен. Только
+    # агрегаты — чужие имена и значения наружу не отдаются (решение
+    # оператора 01.12). Период конвертируем в МСК-даты — как в tsk-1571.
+    _msk = timezone(timedelta(hours=3))
+    cohort = await methodist_students_dashboard_service.get_students_dashboard(
+        db,
+        from_date=period_from.astimezone(_msk).date().isoformat(),
+        to_date=period_to.astimezone(_msk).date().isoformat(),
+    )
+    ranks = methodist_students_dashboard_service.compute_ranks(
+        cohort["students"], cohort["group_average"], student_id,
+    )
+
     return {
         "student_id": student_id,
         "period_from": period_from,
@@ -1265,6 +1380,15 @@ async def get_student_dashboard(
         },
         "attendance": attendance,
         "between_lessons_activity_level": between_lessons_activity_level,
+        # tsk-1578: динамика периода и вердикт темпа (см. выше).
+        "dynamics": dynamics,
+        "pace": {
+            "solved_per_week": solved_per_week,
+            "solved_per_week_previous": prev_solved_per_week,
+            "verdict": pace_verdict,
+        },
+        # tsk-1578: «место среди учеников» (см. расчёт выше).
+        "ranks": ranks,
         # tsk-741: домашняя работа — план рядом с фактом. `assigned_*` пустые,
         # если ученику ничего не задавали; `completion_ratio` пуста, если за
         # период выдач не было. Ноль в этих полях означал бы «не сделал», а это

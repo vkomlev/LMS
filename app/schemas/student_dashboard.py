@@ -226,6 +226,48 @@ class StudentDashboardProgramRead(BaseModel):
     )
 
 
+class MetricDynamicsRead(BaseModel):
+    """Одна метрика за период и за равный предыдущий отрезок (tsk-1578).
+
+    Оба поля `None`-возможны: «нечего сравнивать» (нет занятий/сдач/выдач)
+    — тогда на экране честный прочерк, а не выдуманный ноль. Дельту считает
+    клиент из пары current/previous — сервер отдаёт фактуру, не подписи.
+    """
+
+    current: Optional[float] = None
+    previous: Optional[float] = None
+
+
+class DashboardDynamicsRead(BaseModel):
+    """Динамика периода: те же определения метрик, сдвинутые на свой
+    предыдущий отрезок (tsk-1578)."""
+
+    attendance_rate: MetricDynamicsRead
+    first_try_rate: MetricDynamicsRead
+    homework_completion_rate: MetricDynamicsRead
+
+
+class DashboardPaceRead(BaseModel):
+    """Темп и его вердикт (tsk-1578). Пороги — те же, что у дашборда
+    методиста (`_pace_verdict`): одна шкала вердикта на оба экрана."""
+
+    solved_per_week: Optional[float] = None
+    solved_per_week_previous: Optional[float] = None
+    verdict: Optional[Literal["falling", "on_track", "accelerating"]] = None
+
+
+class StudentRankRead(BaseModel):
+    """Место ученика среди когорты (tsk-1578, тот же блок, что tsk-1571
+    показывает методисту). ТОЛЬКО агрегаты: чужие имена и значения наружу
+    не отдаются (решение оператора 01.12)."""
+
+    rank: int
+    of: int
+    percentile: int
+    median: Optional[float] = None
+    group_average: Optional[float] = None
+
+
 class StudentDashboardRead(BaseModel):
     student_id: int
     period_from: datetime
@@ -254,3 +296,13 @@ class StudentDashboardRead(BaseModel):
     #: остальные отвечают «что было за период», этот — «чем всё кончится».
     #: `None` — ученик не записан ни на одну программу подготовки.
     program: Optional[StudentDashboardProgramRead] = None
+    #: tsk-1578: динамика периода (дельта к равному предыдущему отрезку) и
+    #: вердикт темпа — лучшие практики методистского дашборда в кабинете
+    #: родителя. Обязательные поля: сервис всегда их считает; старые вкладки
+    #: (гостевая ссылка) просто не рендерят блоки.
+    dynamics: DashboardDynamicsRead
+    pace: DashboardPaceRead
+    #: tsk-1578: «место среди учеников» — ранг/персентиль/медиана/среднее
+    #: группы по четырём метрикам. Только агрегаты когорты; `None` у метрики
+    #: — у ученика за период нечего сравнивать (на экране честный «—»).
+    ranks: dict[str, Optional[StudentRankRead]]

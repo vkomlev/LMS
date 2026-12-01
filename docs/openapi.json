@@ -63603,6 +63603,72 @@
         "title": "CuratorWeeklyReportResponse",
         "description": "Недельный отчёт по активности кураторов."
       },
+      "DashboardDynamicsRead": {
+        "properties": {
+          "attendance_rate": {
+            "$ref": "#/components/schemas/MetricDynamicsRead"
+          },
+          "first_try_rate": {
+            "$ref": "#/components/schemas/MetricDynamicsRead"
+          },
+          "homework_completion_rate": {
+            "$ref": "#/components/schemas/MetricDynamicsRead"
+          }
+        },
+        "type": "object",
+        "required": [
+          "attendance_rate",
+          "first_try_rate",
+          "homework_completion_rate"
+        ],
+        "title": "DashboardDynamicsRead",
+        "description": "Динамика периода: те же определения метрик, сдвинутые на свой\nпредыдущий отрезок (tsk-1578)."
+      },
+      "DashboardPaceRead": {
+        "properties": {
+          "solved_per_week": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solved Per Week"
+          },
+          "solved_per_week_previous": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solved Per Week Previous"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "falling",
+                  "on_track",
+                  "accelerating"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          }
+        },
+        "type": "object",
+        "title": "DashboardPaceRead",
+        "description": "Темп и его вердикт (tsk-1578). Пороги — те же, что у дашборда\nметодиста (`_pace_verdict`): одна шкала вердикта на оба экрана."
+      },
       "DependencyLockRead": {
         "properties": {
           "student_id": {
@@ -75668,6 +75734,35 @@
         "title": "MessengerState",
         "description": "Канал в кабинете: показывать ли кнопку и подключён ли."
       },
+      "MetricDynamicsRead": {
+        "properties": {
+          "current": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          }
+        },
+        "type": "object",
+        "title": "MetricDynamicsRead",
+        "description": "Одна метрика за период и за равный предыдущий отрезок (tsk-1578).\n\nОба поля `None`-возможны: «нечего сравнивать» (нет занятий/сдач/выдач)\n— тогда на экране честный прочерк, а не выдуманный ноль. Дельту считает\nклиент из пары current/previous — сервер отдаёт фактуру, не подписи."
+      },
       "MonthlyPoint": {
         "properties": {
           "period": {
@@ -79486,6 +79581,26 @@
               }
             ]
           },
+          "dynamics": {
+            "$ref": "#/components/schemas/DashboardDynamicsRead"
+          },
+          "pace": {
+            "$ref": "#/components/schemas/DashboardPaceRead"
+          },
+          "ranks": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StudentRankRead"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Ranks"
+          },
           "student_full_name": {
             "anyOf": [
               {
@@ -79510,7 +79625,10 @@
           "attendance",
           "between_lessons_activity_level",
           "homework",
-          "retention"
+          "retention",
+          "dynamics",
+          "pace",
+          "ranks"
         ],
         "title": "PublicParentDashboardRead",
         "description": "Дашборд, открытый по ссылке. Тот же состав, что у привилегированных\nзрителей (контракт tsk-494 — без `solution_rules` и текста заявок помощи),\nплюс имя ученика: родитель по ссылке не имеет профиля и иначе не увидел\nбы, чей это дашборд."
@@ -85826,6 +85944,26 @@
                 "type": "null"
               }
             ]
+          },
+          "dynamics": {
+            "$ref": "#/components/schemas/DashboardDynamicsRead"
+          },
+          "pace": {
+            "$ref": "#/components/schemas/DashboardPaceRead"
+          },
+          "ranks": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StudentRankRead"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Ranks"
           }
         },
         "type": "object",
@@ -85840,7 +85978,10 @@
           "attendance",
           "between_lessons_activity_level",
           "homework",
-          "retention"
+          "retention",
+          "dynamics",
+          "pace",
+          "ranks"
         ],
         "title": "StudentDashboardRead"
       },
@@ -86519,6 +86660,52 @@
         ],
         "title": "StudentPurchaseRead",
         "description": "Разовая покупка глазами того, кто платил (tsk-615).\n\nМесяца здесь нет намеренно: покупка к нему не относится, и колонка «период»\nв таком списке только сбивала бы с толку."
+      },
+      "StudentRankRead": {
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "title": "Rank"
+          },
+          "of": {
+            "type": "integer",
+            "title": "Of"
+          },
+          "percentile": {
+            "type": "integer",
+            "title": "Percentile"
+          },
+          "median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median"
+          },
+          "group_average": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group Average"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rank",
+          "of",
+          "percentile"
+        ],
+        "title": "StudentRankRead",
+        "description": "Место ученика среди когорты (tsk-1578, тот же блок, что tsk-1571\nпоказывает методисту). ТОЛЬКО агрегаты: чужие имена и значения наружу\nне отдаются (решение оператора 01.12)."
       },
       "StudentResponse": {
         "properties": {

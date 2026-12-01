@@ -6,6 +6,10 @@
   итог за период, посещение, ДЗ между занятиями (см.
   `app/services/student_dashboard_service.py`).
 
+- «Место среди учеников» (tsk-1578) — поле `ranks` того же ответа:
+  ранг/персентиль/медиана/среднее группы (только агрегаты), тот же расчёт,
+  что у детальной сводки методиста (tsk-1571).
+
 Гейт — композитная проверка (tsk-478): `manual_progress_service.can_edit_progress`
 (сервисный токен/admin/methodist — полный доступ, teacher — только свои
 ученики) ИЛИ роль `parent` со связкой в `parent_student_links` на ЭТОГО
@@ -80,3 +84,4 @@ async def get_student_dashboard(
         viewer_is_staff=viewer_is_staff,
     )
     return StudentDashboardRead(**data)
+
