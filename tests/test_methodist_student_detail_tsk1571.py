@@ -64,10 +64,16 @@ def test_ranks_ties_share_rank():
     students = [_row(i, att=v) for i, v in enumerate([0.8, 0.8, 0.5], start=1)]
     group = {"attendance_rate": 0.7}
     ranks = svc.compute_ranks(students, group, 2)
-    # Совпадение с лучшим: rank 1 (у двоих), of 3, перцентиль (3-1)/2=100.
+    # Совпадение с лучшим: rank 1 (у двоих). Персентиль честный: обгоняем
+    # одного (0.5) целиком + половина равного → (1 + 0.5)/2 = 75.
     assert ranks["attendance"]["rank"] == 1
     assert ranks["attendance"]["of"] == 3
-    assert ranks["attendance"]["percentile"] == 100
+    assert ranks["attendance"]["percentile"] == 75
+    # Ничья на худшем месте: ранг 3 (конкуренция: 1,1,3), обгоняем никого,
+    # равных кроме себя нет → перцентиль 0.
+    ranks3 = svc.compute_ranks(students, group, 3)
+    assert ranks3["attendance"]["rank"] == 3
+    assert ranks3["attendance"]["percentile"] == 0
 
 
 def test_ranks_single_person_cohort_percentile_100():
@@ -220,6 +226,45 @@ async def test_detail_unknown_student_404(client, db):
         headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_detail_admin_ok(client, db):
+    """admin — тот же полный доступ, что у методиста (гейт require_role)."""
+    _admin_id, token = await _new_user(db, role="admin", name="a1571g")
+    teacher_id, _ = await _new_user(db, role="teacher", name="a1571g1")
+    student_id, _ = await _new_user(db, role="student", name="a1571g2")
+    now = datetime.now(UTC)
+    await _create_occurrence_with_participant(
+        db, student_id=student_id, teacher_id=teacher_id,
+        scheduled_at=now - timedelta(days=1), status="confirmed",
+    )
+    from_d, to_d = _period_dates(now)
+    resp = await client.get(
+        f"/api/v1/methodist/students-dashboard/{student_id}",
+        params={"from": from_d, "to": to_d},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["student"]["student_id"] == student_id
+
+
+@pytest.mark.asyncio
+async def test_detail_student_without_activity(client, db):
+    """Ученик есть, но активности за период нет: student=None, сводка всё
+    равно собирается (ряда дашборда нет — рангов тоже)."""
+    _mid, token = await _new_user(db, role="methodist", name="a1571h")
+    student_id, _ = await _new_user(db, role="student", name="a1571h1")
+    resp = await client.get(
+        f"/api/v1/methodist/students-dashboard/{student_id}",
+        params={"from": "2026-11-01", "to": "2026-11-16"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["student"] is None
+    assert all(v is None for v in body["ranks"].values())
+    assert body["dashboard"]["student_id"] == student_id
 
 
 @pytest.mark.asyncio

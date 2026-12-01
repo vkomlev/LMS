@@ -468,21 +468,23 @@ def compute_ranks(
 
     Когорта по метрике — только ученики с не-None значением (у беззнаменательных
     метрики «места» нет, и ставить их в хвост — искажать ранг). Ранг 1 — лучший
-    (по убыванию значения). Персентиль — доля когорты, которую ученик обгоняет;
-    при когорте из одного человека — 100, «сам с собой не соревнуется».
-    Медиана — по той же когорте, для интерпретации ранга без ПД чужих учеников
-    (чужие значения наружу не отдаются вообще).
+    (по убыванию значения); при совпадении значений — одинаковый ранг
+    (конкуренция рангов). Персентиль — доля когорты, которую ученик обгоняет:
+    строго худшие целиком плюс половина равных (при когорте из одного человека
+    — 100, «сам с собой не соревнуется»). Медиана — по той же когорте, для
+    интерпретации ранга без ПД чужих учеников (чужие значения наружу не
+    отдаются вообще).
 
     :returns: имя метрики → блок ранга; None — у выбранного ученика метрика
         не определена или когорта по ней пуста.
     """
+    target_row = next(
+        (s for s in students if s["student_id"] == student_id), None,
+    )
     result: dict[str, Optional[dict[str, Any]]] = {}
     for name, accessor in RANK_METRICS.items():
         values = [accessor(s) for s in students]
         values = [v for v in values if v is not None]
-        target_row = next(
-            (s for s in students if s["student_id"] == student_id), None,
-        )
         target = accessor(target_row) if target_row is not None else None
         if target is None or not values:
             result[name] = None
@@ -492,7 +494,11 @@ def compute_ranks(
         # дают одинаковый ранг (конкуренция рангов), для школьного дашборда
         # этого достаточно, а «плотные» ранги 1,2,2,4 путают методиста.
         rank = 1 + sum(1 for v in values if v > target)
-        percentile = round((of - rank) / (of - 1) * 100) if of > 1 else 100
+        worse = sum(1 for v in values if v < target)
+        equals = of - rank - worse + 1  # равные, включая самого ученика
+        percentile = (
+            round((worse + 0.5 * (equals - 1)) / (of - 1) * 100) if of > 1 else 100
+        )
         result[name] = {
             "rank": rank,
             "of": of,
