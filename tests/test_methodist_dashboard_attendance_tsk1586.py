@@ -144,6 +144,7 @@ async def test_normative_attendance_paid_no_show_matches_donut(db):
     row = next(r for r in data["students"] if r["student_id"] == student_id)
     assert row["attendance"]["planned"] == 4  # перенос не входит в норматив
     assert row["attendance"]["attended"] == 4  # оба no_show погашены
+    assert row["attendance"]["live_attended"] == 2  # живая явка — только отметки
     assert row["attendance"]["rate"] == 1.0
 
     # Донат того же периода — тот же норматив: расхождение недопустимо.
@@ -154,6 +155,7 @@ async def test_normative_attendance_paid_no_show_matches_donut(db):
     )
     assert donut["planned"] == row["attendance"]["planned"]
     assert donut["attended"] == row["attendance"]["attended"]
+    assert donut["live_attended"] == row["attendance"]["live_attended"]
 
 
 @pytest.mark.asyncio
@@ -180,6 +182,7 @@ async def test_normative_attendance_unpaid_no_show_lowers_rate(db):
     row = next(r for r in data["students"] if r["student_id"] == student_id)
     assert row["attendance"]["planned"] == 2
     assert row["attendance"]["attended"] == 1
+    assert row["attendance"]["live_attended"] == 1  # компенсаций нет — пометки нет
     assert row["attendance"]["rate"] == 0.5
 
     donut = await student_dashboard_service._load_attendance(
@@ -189,6 +192,7 @@ async def test_normative_attendance_unpaid_no_show_lowers_rate(db):
     )
     assert donut["planned"] == row["attendance"]["planned"]
     assert donut["attended"] == row["attendance"]["attended"]
+    assert donut["live_attended"] == row["attendance"]["live_attended"]
 
 
 @pytest.mark.asyncio

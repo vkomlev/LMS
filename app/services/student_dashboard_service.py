@@ -336,6 +336,9 @@ async def _load_attendance(
     elapsed = int(row["elapsed"] or 0)
     attended = int(row["attended"] or 0)
     planned = int(row["generated"] or 0)
+    # tsk-1586: живая явка (отметка преподавателя) ДО компенсаций tsk-916 —
+    # для пометки самостоятельных «на живых занятиях был N раз».
+    live_attended = attended
 
     # tsk-916: пропуск по статусу — гипотеза. Погашенный (работал в окне
     # своего часа без отметки, отработал чужой час, переехал в другой слот —
@@ -392,6 +395,7 @@ async def _load_attendance(
     return {
         "planned": planned,
         "attended": attended,
+        "live_attended": live_attended,
         "missed": max(0, elapsed - attended),
         "upcoming": max(0, planned - elapsed),
         "norm_source": norm_source,

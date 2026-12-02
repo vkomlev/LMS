@@ -42,6 +42,10 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 class AttendanceRead(BaseModel):
     planned: int
     attended: int
+    #: Живая явка (отметка преподавателя) без компенсаций tsk-916 — пометка
+    #: самостоятельных «на живых занятиях был N раз» при attended−live ≥ 2
+    #: (tsk-1586).
+    live_attended: int = 0
     rate: Optional[float] = None
     prev_rate: Optional[float] = None
 

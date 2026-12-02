@@ -317,7 +317,7 @@ async def test_dashboard_empty_period_all_metrics_zero(db, client):
             "tasks_completed": 0, "theory_completed": 0, "first_try": 0, "help_requested_count": 0,
         }, bucket
     assert body["attendance"] == {
-        "planned": 0, "attended": 0, "missed": 0, "upcoming": 0,
+        "planned": 0, "attended": 0, "live_attended": 0, "missed": 0, "upcoming": 0,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -504,7 +504,7 @@ async def test_attendance_normative_counts_and_invariant(db, client):
     assert resp.status_code == 200, resp.text
     a = resp.json()["attendance"]
     assert a == {
-        "planned": 5, "attended": 2, "missed": 2, "upcoming": 1,
+        "planned": 5, "attended": 2, "live_attended": 2, "missed": 2, "upcoming": 1,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -584,7 +584,7 @@ async def test_attendance_teacher_marked_absent_then_present(db, client):
     assert resp.status_code == 200, resp.text
     a = resp.json()["attendance"]
     assert a == {
-        "planned": 1, "attended": 1, "missed": 0, "upcoming": 0,
+        "planned": 1, "attended": 1, "live_attended": 1, "missed": 0, "upcoming": 0,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -620,7 +620,7 @@ async def test_attendance_break_excluded_from_norm(db, client):
     assert resp.status_code == 200, resp.text
     a = resp.json()["attendance"]
     assert a == {
-        "planned": 1, "attended": 1, "missed": 0, "upcoming": 0,
+        "planned": 1, "attended": 1, "live_attended": 1, "missed": 0, "upcoming": 0,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -655,7 +655,7 @@ async def test_attendance_future_tail_from_permanent_schedule(db, client):
     a = resp.json()["attendance"]
     # 1 фактическое (посещено) + 1 обещанное расписанием на 3-й день вперёд.
     assert a == {
-        "planned": 2, "attended": 1, "missed": 0, "upcoming": 1,
+        "planned": 2, "attended": 1, "live_attended": 1, "missed": 0, "upcoming": 1,
         # Активный слот есть — норматив из цены не нужен (tsk-557): источник
         # "schedule", ручной цены у ученика нет, расхождения нет.
         "norm_source": "schedule", "not_conducted": None, "discrepancy": False,
@@ -701,7 +701,7 @@ async def test_attendance_past_norm_survives_schedule_change(db, client):
     a = resp.json()["attendance"]
     # Ровно 2 занятия по факту, ни одного пропуска — новый слот прошлое не задевает.
     assert a == {
-        "planned": 2, "attended": 2, "missed": 0, "upcoming": 0,
+        "planned": 2, "attended": 2, "live_attended": 2, "missed": 0, "upcoming": 0,
         "norm_source": "schedule", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -761,7 +761,7 @@ async def test_attendance_reschedule_inside_period_attended(db, client):
     # + no_show + declined + целевая строка переноса = 6. Исходная строка
     # переноса (`rescheduled`) не считается.
     assert a == {
-        "planned": 6, "attended": 3, "missed": 3, "upcoming": 0,
+        "planned": 6, "attended": 3, "live_attended": 3, "missed": 3, "upcoming": 0,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -802,7 +802,7 @@ async def test_attendance_reschedule_to_missed_target_still_unresolved(db, clien
     # Одно занятие, перенесённое на дату, где ученик снова не пришёл: норматив 1
     # (исходная строка не в счёт), пропуск 1 — и ровно один, а не два.
     assert a == {
-        "planned": 1, "attended": 0, "missed": 1, "upcoming": 0,
+        "planned": 1, "attended": 0, "live_attended": 0, "missed": 1, "upcoming": 0,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -847,7 +847,7 @@ async def test_attendance_reschedule_chain_of_two_resolved(db, client):
     # Цепочка из двух переносов, итог — явка. Обходить цепочку не нужно:
     # обе промежуточные строки `rescheduled` в норматив не входят.
     assert a == {
-        "planned": 1, "attended": 1, "missed": 0, "upcoming": 0,
+        "planned": 1, "attended": 1, "live_attended": 1, "missed": 0, "upcoming": 0,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -891,7 +891,7 @@ async def test_attendance_reschedule_chain_of_two_still_unresolved(db, client):
     a = resp.json()["attendance"]
     # Та же цепочка, но итог — отказ: ровно один пропуск, а не три.
     assert a == {
-        "planned": 1, "attended": 0, "missed": 1, "upcoming": 0,
+        "planned": 1, "attended": 0, "live_attended": 0, "missed": 1, "upcoming": 0,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -933,7 +933,7 @@ async def test_attendance_no_double_count_within_period(db, client):
     a = resp.json()["attendance"]
     # 1 обычная запись + 1 перенесённая пара (считается один раз, не два)
     assert a == {
-        "planned": 2, "attended": 2, "missed": 0, "upcoming": 0,
+        "planned": 2, "attended": 2, "live_attended": 2, "missed": 0, "upcoming": 0,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }
@@ -972,7 +972,7 @@ async def test_attendance_reschedule_out_of_period_is_not_a_miss(db, client):
     assert resp.status_code == 200, resp.text
     a = resp.json()["attendance"]
     assert a == {
-        "planned": 0, "attended": 0, "missed": 0, "upcoming": 0,
+        "planned": 0, "attended": 0, "live_attended": 0, "missed": 0, "upcoming": 0,
         "norm_source": "unknown", "not_conducted": None, "discrepancy": False,
         "missed_level": "insufficient_data",
     }

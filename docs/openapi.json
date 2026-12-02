@@ -58449,6 +58449,11 @@
             "type": "integer",
             "title": "Attended"
           },
+          "live_attended": {
+            "type": "integer",
+            "title": "Live Attended",
+            "default": 0
+          },
           "rate": {
             "anyOf": [
               {
@@ -85287,6 +85292,11 @@
           "attended": {
             "type": "integer",
             "title": "Attended"
+          },
+          "live_attended": {
+            "type": "integer",
+            "title": "Live Attended",
+            "default": 0
           },
           "missed": {
             "type": "integer",

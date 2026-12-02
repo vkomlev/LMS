@@ -117,6 +117,9 @@ async def _attendance_normative(
             "planned": int(r["planned"] or 0),
             "elapsed": int(r["elapsed"] or 0),
             "attended": int(r["attended"] or 0),
+            # tsk-1586: живая явка по отметке, ДО компенсаций tsk-916 —
+            # пометка самостоятельных в списке («на живых занятиях — N»).
+            "live_attended": int(r["attended"] or 0),
         }
         for r in rows
     }
@@ -141,26 +144,50 @@ async def _attendance_normative(
 
     # Хвост периода за горизонтом генератора — по постоянному расписанию,
     # тем же счётом, что и деньги (как в _load_attendance).
+    tails = await _schedule_tail_planned(
+        db, student_ids=list(result), from_ts=from_ts, to_ts=to_ts, now=now,
+    )
+    for sid, n in tails.items():
+        result[sid]["planned"] += n
+    return result
+
+
+async def _schedule_tail_planned(
+    db: AsyncSession, *, student_ids: list[int],
+    from_ts: datetime, to_ts: datetime, now: datetime,
+) -> dict[int, int]:
+    """{ученик: занятий по постоянному расписанию за хвост периода}.
+
+    Хвост — дни за горизонтом генератора занятий (у ученика без занятий
+    горизонт — «сейчас», поэтому хвост возможен только в будущие дни периода).
+    Горизонт — одним батч-запросом; сам счёт хвоста
+    (``charge_service.lesson_counts_for_period``) — тот же, что у денег и
+    доната, и вызывается только для учеников, у которых хвост непуст.
+    """
+    if not student_ids:
+        return {}
+    period_to_incl = to_ts - timedelta(microseconds=1)
     horizons = {
         int(r["student_id"]): r["last_at"]
         for r in (
             await db.execute(
-                _GENERATOR_HORIZON_SQL, {"ids": list(result)},
+                _GENERATOR_HORIZON_SQL, {"ids": list(student_ids)},
             )
         ).mappings().all()
     }
-    tail_to = period_to_incl.date()
-    for sid, v in result.items():
+    out: dict[int, int] = {}
+    for sid in student_ids:
         last_at = horizons.get(sid)
         horizon = max(last_at, now) if last_at is not None else now
         tail_from = max(horizon.date() + timedelta(days=1), from_ts.date())
-        if tail_from <= tail_to:
+        if tail_from <= period_to_incl.date():
             counts = await charge_service.lesson_counts_for_period(
                 db, student_id=sid,
-                period_from=tail_from, period_to=tail_to,
+                period_from=tail_from, period_to=period_to_incl.date(),
             )
-            v["planned"] += counts.billable
-    return result
+            if counts.billable:
+                out[sid] = counts.billable
+    return out
 
 # Последняя активность на платформе (tsk-1533) — без привязки к периоду:
 # max(submitted_at решений, created_at обращений, окончание учебных сессий).
@@ -411,6 +438,18 @@ async def get_students_dashboard(
         ).fetchall()
         student_ids -= {int(r.student_id) for r in rows}
 
+    # tsk-1586 (ревью): ученики когорты БЕЗ занятий периода (попали по задачам/
+    # ДЗ) — донат всё равно считает им норматив-хвост по постоянному расписанию
+    # (горизонт генератора без занятий = «сейчас», хвост — будущие дни периода).
+    # Прошлый период целиком в прошлом: хвост там пуст по построению.
+    missing = sorted(student_ids - set(att_c))
+    for sid, n in (
+        await _schedule_tail_planned(
+            db, student_ids=missing, from_ts=cur_from, to_ts=cur_to, now=now,
+        )
+    ).items():
+        att_c[sid] = {"planned": n, "elapsed": 0, "attended": 0, "live_attended": 0}
+
     last_activity = (
         await _period_rows(db, _LAST_ACTIVITY_SQL, {"ids": list(student_ids)})
         if student_ids
@@ -478,6 +517,7 @@ async def get_students_dashboard(
             "attendance": {
                 "planned": int(a_c["planned"]) if a_c else 0,
                 "attended": int(a_c["attended"]) if a_c else 0,
+                "live_attended": int(a_c["live_attended"]) if a_c else 0,
                 "rate": att_rate,
                 "prev_rate": att_prev,
             },
