@@ -14,13 +14,15 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import statistics
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.services import attendance_service, charge_service
 
 MSK = ZoneInfo("Europe/Moscow")
 
@@ -48,21 +50,117 @@ def _msk_bounds(
     return cur_from, cur_to, prev_from, prev_to
 
 
-# Формула посещаемости (tsk-1533, решение зафиксировано в задаче): платформа
-# фиксирует явку статусом 'confirmed' ('completed' — редкий ручной вариант,
-# считаем тоже посещением). Знаменатель — confirmed+completed+no_show;
-# 'scheduled' (будущие, tsk-1516) и 'rescheduled' (перенесённое ≠ пропуск,
-# tsk-1533) в знаменатель НЕ входят.
-_ATTENDANCE_SQL = text("""
+# Формула посещаемости (tsk-1586) — НОРМАТИВНАЯ, та же, что у доната ученика
+# (student_dashboard_service._load_attendance, tsk-556/916): «должен был
+# посетить N, посетил M». Знаменатель — ВСЕ заведённые занятия периода, кроме
+# 'rescheduled'/'on_break' (перенос заменён другой строкой и посчитается там,
+# куда переехал); числитель — прошедшие занятия с явкой ('confirmed'/
+# 'completed') ПЛЮС погашенные пропуски tsk-916 (работал в окне своего/чужого
+# часа, переехал в другой слот) по общему правилу attendance_service.weekly —
+# ОДНИМ батч-запросом на всю когорту, не N запросов. Статусная модель
+# tsk-1533 давала расхождение с донатом (у Четверенко 11% в списке при 6/9=67%
+# в донате): погашенный no_show и переносы она считала пропусками.
+_ATTENDED_STATUSES = ("confirmed", "completed")
+_NOT_COUNTED_STATUSES = ("rescheduled", "on_break")
+
+_ATTENDANCE_COUNTS_SQL = text("""
     SELECT p.student_id,
-           COUNT(*) AS planned,
-           COUNT(*) FILTER (WHERE p.status IN ('confirmed', 'completed')) AS attended
+           COUNT(*) FILTER (WHERE o.scheduled_at <= :elapsed_to) AS elapsed,
+           COUNT(*) FILTER (WHERE o.scheduled_at <= :elapsed_to
+                              AND p.status IN ('confirmed', 'completed')) AS attended,
+           COUNT(*) AS planned
     FROM lesson_occurrence_participant p
     JOIN lesson_occurrence o ON o.id = p.occurrence_id
     WHERE o.scheduled_at >= :from_ts AND o.scheduled_at < :to_ts
-      AND p.status IN ('confirmed', 'completed', 'no_show')
+      AND NOT (p.status = ANY(:not_counted))
     GROUP BY p.student_id
 """)
+
+# Горизонт генератора по когорте (для хвоста норматива за его пределами) —
+# аналог student_dashboard_service._generator_horizon, но одним запросом.
+_GENERATOR_HORIZON_SQL = text("""
+    SELECT p.student_id, MAX(o.scheduled_at) AS last_at
+    FROM lesson_occurrence_participant p
+    JOIN lesson_occurrence o ON o.id = p.occurrence_id
+    WHERE p.student_id = ANY(:ids)
+    GROUP BY p.student_id
+""")
+
+
+async def _attendance_normative(
+    db: AsyncSession, *, from_ts: datetime, to_ts: datetime, now: datetime,
+) -> dict[int, dict[str, int]]:
+    """{ученик: {planned, elapsed, attended}} — норматив tsk-556/916 по когорте.
+
+    Зеркалит student_dashboard_service._load_attendance, но батчем:
+    * базовые счётчики — одним SQL по всем ученикам периода;
+    * погашенные пропуски — один батч attendance_service.weekly на когорту;
+    * хвост периода за горизонтом генератора — по постоянному расписанию
+      (charge_service.lesson_counts_for_period), только для учеников, чей
+      горизонт раньше конца периода (на практике — единицы, обычно ноль).
+    """
+    period_to_incl = to_ts - timedelta(microseconds=1)
+    elapsed_to = min(period_to_incl, now)
+    rows = (
+        await db.execute(
+            _ATTENDANCE_COUNTS_SQL,
+            {
+                "from_ts": from_ts,
+                "to_ts": to_ts,
+                "elapsed_to": elapsed_to,
+                "not_counted": list(_NOT_COUNTED_STATUSES),
+            },
+        )
+    ).mappings().all()
+    result = {
+        int(r["student_id"]): {
+            "planned": int(r["planned"] or 0),
+            "elapsed": int(r["elapsed"] or 0),
+            "attended": int(r["attended"] or 0),
+        }
+        for r in rows
+    }
+    if not result:
+        return result
+
+    # tsk-916: пропуск по статусу — гипотеза; погашенный считается посещением.
+    candidates = [
+        sid for sid, v in result.items() if v["elapsed"] > v["attended"]
+    ]
+    if candidates:
+        by_student = await attendance_service.weekly(
+            db, student_ids=candidates, since=from_ts, until=elapsed_to,
+        )
+        for sid in candidates:
+            by_status, unpaid = attendance_service.totals(
+                by_student.get(sid, [])
+            )
+            paid = max(by_status - unpaid, 0)
+            v = result[sid]
+            v["attended"] = min(v["attended"] + paid, v["elapsed"])
+
+    # Хвост периода за горизонтом генератора — по постоянному расписанию,
+    # тем же счётом, что и деньги (как в _load_attendance).
+    horizons = {
+        int(r["student_id"]): r["last_at"]
+        for r in (
+            await db.execute(
+                _GENERATOR_HORIZON_SQL, {"ids": list(result)},
+            )
+        ).mappings().all()
+    }
+    tail_to = period_to_incl.date()
+    for sid, v in result.items():
+        last_at = horizons.get(sid)
+        horizon = max(last_at, now) if last_at is not None else now
+        tail_from = max(horizon.date() + timedelta(days=1), from_ts.date())
+        if tail_from <= tail_to:
+            counts = await charge_service.lesson_counts_for_period(
+                db, student_id=sid,
+                period_from=tail_from, period_to=tail_to,
+            )
+            v["planned"] += counts.billable
+    return result
 
 # Последняя активность на платформе (tsk-1533) — без привязки к периоду:
 # max(submitted_at решений, created_at обращений, окончание учебных сессий).
@@ -275,8 +373,9 @@ async def get_students_dashboard(
     cur = {"from_ts": cur_from, "to_ts": cur_to}
     prev = {"from_ts": prev_from, "to_ts": prev_to}
 
-    att_c = await _period_rows(db, _ATTENDANCE_SQL, cur)
-    att_p = await _period_rows(db, _ATTENDANCE_SQL, prev)
+    now = datetime.now(timezone.utc)
+    att_c = await _attendance_normative(db, from_ts=cur_from, to_ts=cur_to, now=now)
+    att_p = await _attendance_normative(db, from_ts=prev_from, to_ts=prev_to, now=now)
     tasks_c = await _period_rows(db, _TASKS_SQL, cur)
     tasks_p = await _period_rows(db, _TASKS_SQL, prev)
     help_c = await _period_rows(db, _HELP_SQL, cur)
@@ -343,10 +442,10 @@ async def get_students_dashboard(
         w_c, w_p = hw_c.get(sid), hw_p.get(sid)
 
         att_rate = _rate(
-            a_c.attended if a_c else None, a_c.planned if a_c else None,
+            a_c["attended"] if a_c else None, a_c["planned"] if a_c else None,
         )
         att_prev = _rate(
-            a_p.attended if a_p else None, a_p.planned if a_p else None,
+            a_p["attended"] if a_p else None, a_p["planned"] if a_p else None,
         )
         first_try = _rate(
             t_c.solved_first_try if t_c else None, t_c.solved if t_c else None,
@@ -377,8 +476,8 @@ async def get_students_dashboard(
                 else None
             ),
             "attendance": {
-                "planned": int(a_c.planned) if a_c else 0,
-                "attended": int(a_c.attended) if a_c else 0,
+                "planned": int(a_c["planned"]) if a_c else 0,
+                "attended": int(a_c["attended"]) if a_c else 0,
                 "rate": att_rate,
                 "prev_rate": att_prev,
             },

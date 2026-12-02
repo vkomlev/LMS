@@ -147,8 +147,10 @@ async def test_attendance_formula_completed_and_no_show(db):
 
 
 @pytest.mark.asyncio
-async def test_scheduled_future_lesson_not_in_denominator(db):
-    """Будущее 'scheduled' в знаменатель не входит (формула tsk-1516)."""
+async def test_scheduled_future_lesson_counts_in_normative_planned(db):
+    """Норматив tsk-556/1586: будущее 'scheduled' входит в planned (норматив
+    периода), но не в attended — как у доната ученика. Ученик виден в списке
+    с rate 0.0 до первого прошедшего занятия."""
     teacher_id, _ = await _new_user(db, role="teacher", name="a1516b")
     student_id, _ = await _new_user(db, role="student", name="a1516b")
     now = datetime.now(UTC)
@@ -158,12 +160,16 @@ async def test_scheduled_future_lesson_not_in_denominator(db):
         scheduled_at=now + timedelta(days=1), status="scheduled",
     )
 
-    from_d, to_d = _period_dates(now)
+    # Период накрывает завтра, чтобы будущее занятие попало в окно.
+    today = now.astimezone(MSK).date()
+    from_d = (today - timedelta(days=6)).isoformat()
+    to_d = (today + timedelta(days=1)).isoformat()
     data = await svc.get_students_dashboard(db, from_date=from_d, to_date=to_d)
-    ids = {r["student_id"] for r in data["students"]}
-    # 'scheduled' не входит ни в числитель, ни в знаменатель — ученик с одним
-    # будущим занятием в данных периода вообще не появляется.
-    assert student_id not in ids
+    row = next((r for r in data["students"] if r["student_id"] == student_id), None)
+    assert row is not None
+    assert row["attendance"]["planned"] == 1
+    assert row["attendance"]["attended"] == 0
+    assert row["attendance"]["rate"] == 0.0
 
 
 @pytest.mark.asyncio
@@ -369,7 +375,17 @@ async def test_group_average_and_prev_period_window(db):
 
     from_d, to_d = _period_dates(now)
     data = await svc.get_students_dashboard(db, from_date=from_d, to_date=to_d)
-    assert data["group_average"]["attendance_rate"] == 0.5
+    rows = {r["student_id"]: r for r in data["students"]}
+    assert rows[s1]["attendance"]["rate"] == 1.0
+    assert rows[s2]["attendance"]["rate"] == 0.0
+    # БД прогона общая (tsk-1586: в норматив входят и будущие 'scheduled'
+    # занятия соседних тестов) — сверяем среднее с фактической когортой,
+    # а не с константой.
+    rates = [r["attendance"]["rate"] for r in data["students"]]
+    rates = [v for v in rates if v is not None]
+    assert data["group_average"]["attendance_rate"] == round(
+        sum(rates) / len(rates), 4
+    )
     assert data["prev_from"] < from_d
     assert data["prev_to"] < from_d
     # Длительности периодов совпадают.
