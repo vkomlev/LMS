@@ -302,3 +302,36 @@ async def test_endpoint_returns_program_block(client, db, monkeypatch):
     row = _row(resp.json(), student_id)
     assert row["program"]["kind"] == "ege"
     assert row["program"]["on_track"] is False
+
+def test_pace_numbers_minutes_magnitude():
+    """tsk-1592: величина запаса/отставания — из тех же details, что у вердикта."""
+    pace = svc._pace_numbers({
+        "target_minutes_per_week": 120.0,
+        "fact_minutes_per_week": 84.0,
+    })
+    assert pace["deficit_minutes_per_week"] == 36.0
+    assert pace["deficit_items_per_week"] is None
+    assert pace["plan_share"] == 0.7
+
+    pace = svc._pace_numbers({
+        "target_minutes_per_week": 120.0,
+        "fact_minutes_per_week": 135.0,
+    })
+    assert pace["deficit_minutes_per_week"] == -15.0
+
+
+def test_pace_numbers_piecewise_magnitude():
+    """Штучная шкала: разрыв в заданиях, минутная часть пустая."""
+    pace = svc._pace_numbers({"target_per_week": 10, "fact_per_week": 7})
+    assert pace["deficit_items_per_week"] == 3.0
+    assert pace["deficit_minutes_per_week"] is None
+    assert pace["plan_share"] == 0.7
+
+
+def test_pace_numbers_no_data():
+    """Нет details или в них нет пары — все три поля пустые."""
+    assert svc._pace_numbers(None) == {
+        "deficit_minutes_per_week": None,
+        "deficit_items_per_week": None,
+        "plan_share": None,
+    }

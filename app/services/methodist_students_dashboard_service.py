@@ -332,10 +332,48 @@ _PROGRAM_ENROLLMENT_SQL = text("""
 """)
 
 _READINESS_SQL = text("""
-    SELECT student_id, kind, deadline, on_track, computed_at
+    SELECT student_id, kind, deadline, on_track, details, computed_at
     FROM methodist_readiness_cache
     WHERE student_id = ANY(:ids)
 """)
+
+
+def _pace_numbers(details: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """tsk-1592: величина запаса/отставания из details кэша вердикта.
+
+    Колонке «К экзамену» мало да/нет: методист ищет самых отстающих, поэтому
+    рядом с вердиктом отдаём числовой разрыв. Знак: плюс — отстаёт (план минус
+    факт), минус — перевыполняет. `plan_share` — факт к плану для процента.
+    Шкала та же, что у вердикта: минуты, если вес измерен, иначе штуки.
+    """
+    empty = {
+        "deficit_minutes_per_week": None,
+        "deficit_items_per_week": None,
+        "plan_share": None,
+    }
+    if not details:
+        return empty
+    target_min = details.get("target_minutes_per_week")
+    fact_min = details.get("fact_minutes_per_week")
+    if target_min is not None and fact_min is not None:
+        return {
+            "deficit_minutes_per_week": round(target_min - fact_min, 1),
+            "deficit_items_per_week": None,
+            "plan_share": (
+                round(fact_min / target_min, 4) if target_min else None
+            ),
+        }
+    target_items = details.get("target_per_week")
+    fact_items = details.get("fact_per_week")
+    if target_items is not None and fact_items is not None:
+        return {
+            "deficit_minutes_per_week": None,
+            "deficit_items_per_week": round(target_items - fact_items, 1),
+            "plan_share": (
+                round(fact_items / target_items, 4) if target_items else None
+            ),
+        }
+    return empty
 
 
 async def _readiness_by_student(
@@ -377,6 +415,9 @@ async def _readiness_by_student(
             "computed_at": (
                 r.computed_at.isoformat() if r.computed_at else None
             ),
+            # tsk-1592: величина отставания/запаса — из тех же details, по
+            # которым кроном посчитан вердикт (своей формулы не вводим).
+            **_pace_numbers(r.details),
         }
         for r in (
             await db.execute(
@@ -386,6 +427,8 @@ async def _readiness_by_student(
     }
     pending = {
         "kind": None, "deadline": None, "on_track": None, "computed_at": None,
+        "deficit_minutes_per_week": None, "deficit_items_per_week": None,
+        "plan_share": None,
     }
     return {sid: cached.get(sid) or pending for sid in on_program}
 

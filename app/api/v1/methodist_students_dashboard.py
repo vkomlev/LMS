@@ -75,19 +75,22 @@ class HomeworkRead(BaseModel):
     on_time_rate_prev: Optional[float] = None
 
 
-class ProgramRead(BaseModel):
-    """tsk-1536: вердикт «успевает ли к экзамену» из материализованного кэша.
+class ProgramPaceRead(BaseModel):
+    """tsk-1536: успевает ли ученик к экзамену (расчёт tsk-815).
 
-    Блок есть только у учеников программ подготовки ЕГЭ/ОГЭ. ``on_track``
-    NULL — темп измерить не по чему; весь блок NULL-полей — фоновый расчёт
-    ещё не дошёл до этого ученика («нет данных» на экране). Ученик вне
-    программ получает ``program = None`` (на экране «—»).
+    Тот же расчёт и порог, что в сводке преподавателя на занятии
+    (student-verdict.ts): null в `on_track` — данных о темпе пока нет.
     """
 
-    kind: Optional[str] = None
-    deadline: Optional[str] = None
+    kind: Literal["oge", "ege"]
+    deadline: str
     on_track: Optional[bool] = None
-    computed_at: Optional[str] = None
+    # tsk-1592: величина запаса/отставания — колонка «К экзамену» показывает
+    # НАСКОЛЬКО и сортируется по числу. Плюс в дефиците — отстаёт, минус —
+    # перевыполняет; `plan_share` — факт к плану (для процента).
+    deficit_minutes_per_week: Optional[float] = None
+    deficit_items_per_week: Optional[float] = None
+    plan_share: Optional[float] = None
 
 
 class StudentDashboardRowRead(BaseModel):
@@ -100,8 +103,8 @@ class StudentDashboardRowRead(BaseModel):
     difficulty: DifficultyRead
     pace: PaceRead
     homework: HomeworkRead
-    # tsk-1536: None — ученик вне программ подготовки.
-    program: Optional[ProgramRead] = None
+    # tsk-1536: None — ученик не записан на программу подготовки с дедлайном.
+    program: Optional[ProgramPaceRead] = None
 
 
 class GroupAverageRead(BaseModel):
