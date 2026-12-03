@@ -110,8 +110,10 @@ async def hgraph(db):
             await db.execute(text("SELECT id FROM difficulties ORDER BY id LIMIT 1"))
         ).scalar()
 
-        async def new_task(course_id: int, uid: str, rules: dict) -> int:
-            content = {"type": "SA_COM", "stem": f"{_TAG} условие задания", "title": f"{_TAG} задание"}
+        async def new_task(course_id: int, uid: str, rules: dict, content: dict | None = None) -> int:
+            content = content or {
+                "type": "SA_COM", "stem": f"{_TAG} условие задания", "title": f"{_TAG} задание",
+            }
             return (
                 await db.execute(
                     text(
@@ -144,6 +146,21 @@ async def hgraph(db):
             },
         )
         ids["task_foreign"] = await new_task(ids["foreign"], "foreign", {"max_score": 10})
+        # MC с одним неактивным вариантом — options ученику/учителю должны прийти текстом (tsk-543).
+        ids["task_mc"] = await new_task(
+            ids["root"], "mc",
+            {"max_score": 10, "correct_options": ["A"]},
+            content={
+                "type": "MC",
+                "stem": f"{_TAG} MC условие",
+                "title": f"{_TAG} MC задание",
+                "options": [
+                    {"id": "A", "text": f"{_TAG} вариант A", "is_active": True},
+                    {"id": "B", "text": f"{_TAG} вариант B", "is_active": True},
+                    {"id": "C", "text": f"{_TAG} скрытый вариант", "is_active": False},
+                ],
+            },
+        )
 
         student1, tok_s1 = await _new_user(db, "student", "stud1")
         student2, tok_s2 = await _new_user(db, "student", "stud2")
@@ -225,7 +242,7 @@ async def hgraph(db):
     finally:
         await db.rollback()
         user_ids = [ids.get(k) for k in ("student1", "student2", "teacher", "other", "methodist") if k in ids]
-        task_ids = [ids[k] for k in ("task_sa", "task_foreign") if k in ids]
+        task_ids = [ids[k] for k in ("task_sa", "task_foreign", "task_mc") if k in ids]
         course_ids = [ids[k] for k in ("root", "foreign") if k in ids]
         if user_ids:
             await db.execute(
@@ -288,6 +305,8 @@ async def test_teacher_sees_full_history_and_solution(hgraph, client):
 
     # Условие задания.
     assert body["task"]["stem"] == f"{_TAG} условие задания"
+    # SA_COM без вариантов ответа — options не собираются вовсе (tsk-543).
+    assert body["task"]["options"] is None
 
     # Эталон — учителю виден.
     assert body["solution"] is not None
@@ -370,6 +389,37 @@ async def test_student_cannot_read_task_outside_courses(hgraph, client):
 # ─── Сервис: структурное разграничение видимости эталона ────────────────────
 
 
+async def test_teacher_sees_mc_option_text(hgraph, client):
+    """MC: карточка отдаёт текст вариантов, не только ID — активные, без скрытого (tsk-543)."""
+    ids = hgraph["ids"]
+    resp = await client.get(
+        _teacher_url(ids, task_key="task_mc"),
+        headers={"Authorization": f"Bearer {hgraph['tokens']['teacher']}"},
+    )
+    assert resp.status_code == 200, resp.text
+    options = resp.json()["task"]["options"]
+    assert options == [
+        {"id": "A", "text": f"{_TAG} вариант A"},
+        {"id": "B", "text": f"{_TAG} вариант B"},
+    ]
+
+
+async def test_student_sees_mc_option_text_without_solution(hgraph, client):
+    """Ученик тоже получает текст вариантов (без solution) — расшифровка своего выбора (tsk-543)."""
+    ids = hgraph["ids"]
+    resp = await client.get(
+        f"/api/v1/me/tasks/{ids['task_mc']}/history",
+        headers={"Authorization": f"Bearer {hgraph['tokens']['student1']}"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["task"]["options"] == [
+        {"id": "A", "text": f"{_TAG} вариант A"},
+        {"id": "B", "text": f"{_TAG} вариант B"},
+    ]
+    assert body["solution"] is None
+
+
 async def test_service_gates_solution_by_flag(hgraph):
     """build_task_history собирает solution ТОЛЬКО при include_solution=True."""
     ids, db = hgraph["ids"], hgraph["db"]
@@ -383,3 +433,108 @@ async def test_service_gates_solution_by_flag(hgraph):
     )
     assert with_sol is not None and with_sol["solution"] is not None
     assert with_sol["solution"]["accepted_answers"] == [{"value": "42", "score": 10}]
+
+
+# ─── Машинная оценка кода: только персоналу (tsk-302) ───────────────────────
+
+
+async def _stamp_code_review(db, *, user_id: int, task_id: int) -> dict:
+    """Записать отчёт машинной оценки на попытки ученика по заданию."""
+    report = {
+        "status": "done",
+        "language": "Python",
+        "code_quality": {"score": 4, "notes": ["магические числа"]},
+        "ai_authorship": {
+            "verdict": "ai_likely",
+            "reasoning": "равномерный стиль и docstring не по уровню курса",
+        },
+    }
+    await db.execute(
+        text(
+            "UPDATE task_results SET code_review = CAST(:r AS jsonb) "
+            "WHERE user_id = :u AND task_id = :t"
+        ),
+        {"r": json.dumps(report), "u": user_id, "t": task_id},
+    )
+    await db.commit()
+    return report
+
+
+async def test_student_history_never_carries_code_review(hgraph, client):
+    """
+    Ученику отчёт не уходит ПО СЕТИ, даже когда он есть в базе.
+
+    Проверяем не схему и не экран, а тело реального ответа: прятать вердикт
+    «похоже на код от ИИ» на клиенте бессмысленно — ученик открывает F12 и
+    читает его сам. Ревью 2026-08-07 нашло ровно такую утечку: поле клали в
+    каждую попытку безусловно, а ученический эндпоинт собирает те же попытки.
+    """
+    ids = hgraph["ids"]
+    await _stamp_code_review(hgraph["db"], user_id=ids["student1"], task_id=ids["task_sa"])
+
+    resp = await client.get(
+        f"/api/v1/me/tasks/{ids['task_sa']}/history",
+        headers={"Authorization": f"Bearer {hgraph['tokens']['student1']}"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert len(body["attempts"]) == 2, "история ученика на месте, режем только оценку"
+
+    for attempt in body["attempts"]:
+        assert not attempt.get("code_review"), "оценка не должна доезжать до ученика"
+
+    # Грубая страховка от обхода через любое другое поле: вердикта нет нигде
+    # в теле ответа, как бы его ни переименовали.
+    raw = resp.text
+    assert "ai_likely" not in raw and "authorship" not in raw
+    assert "магические числа" not in raw
+
+
+async def test_teacher_history_shows_full_code_review(hgraph, client):
+    """Обратная сторона: преподаватель получает отчёт целиком, с обоснованием."""
+    ids = hgraph["ids"]
+    report = await _stamp_code_review(
+        hgraph["db"], user_id=ids["student1"], task_id=ids["task_sa"]
+    )
+
+    resp = await client.get(
+        f"/api/v1/teacher/students/{ids['student1']}/tasks/{ids['task_sa']}/history",
+        headers={"Authorization": f"Bearer {hgraph['tokens']['teacher']}"},
+    )
+    assert resp.status_code == 200, resp.text
+    attempts = resp.json()["attempts"]
+    for a in attempts:
+        got = a["code_review"]
+        # Сверяем по значащим полям, а не целиком: отчёт отдаётся схемой, и
+        # незаполненные разделы приезжают как null — сравнение со словарём из
+        # базы ловило бы это как расхождение, которым оно не является.
+        assert got["status"] == report["status"]
+        assert got["code_quality"] == report["code_quality"]
+        assert got["ai_authorship"] == report["ai_authorship"]
+
+
+async def test_service_gates_code_review_by_same_flag(hgraph):
+    """
+    Сборка режет оценку тем же флагом, что и эталон.
+
+    Флаг один намеренно: это одна граница «видит только персонал». Тест
+    сторожит именно связку — если оценку когда-нибудь отвяжут от неё
+    отдельным параметром, у границы появится вторая половина, про которую
+    забудут при следующей правке.
+    """
+    ids, db = hgraph["ids"], hgraph["db"]
+    await _stamp_code_review(db, user_id=ids["student1"], task_id=ids["task_sa"])
+
+    student_view = await task_history_service.build_task_history(
+        db, user_id=ids["student1"], task_id=ids["task_sa"], include_solution=False
+    )
+    assert student_view is not None
+    assert all("code_review" not in a for a in student_view["attempts"]), (
+        "на ученическом пути ключ не кладётся вовсе, а не выставляется в None"
+    )
+
+    staff_view = await task_history_service.build_task_history(
+        db, user_id=ids["student1"], task_id=ids["task_sa"], include_solution=True
+    )
+    assert staff_view is not None
+    assert all(a["code_review"]["status"] == "done" for a in staff_view["attempts"])

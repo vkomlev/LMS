@@ -59,11 +59,13 @@ class TeacherCoursesRepository:
             stmt = stmt.where(t_teacher_courses.c.course_id == course_id)
         
         # Сортировка
+        # tsk-996: после ключа — PK связи в том же направлении (полный порядок страниц).
         sort_column = getattr(t_teacher_courses.c, sort_by, t_teacher_courses.c.linked_at)
+        keys = (sort_column, t_teacher_courses.c.teacher_id, t_teacher_courses.c.course_id)
         if order.lower() == "asc":
-            stmt = stmt.order_by(sort_column.asc())
+            stmt = stmt.order_by(*(k.asc() for k in keys))
         else:
-            stmt = stmt.order_by(sort_column.desc())
+            stmt = stmt.order_by(*(k.desc() for k in keys))
         
         stmt = stmt.offset(skip).limit(limit)
         result = await db.execute(stmt)
@@ -109,7 +111,7 @@ class TeacherCoursesRepository:
         """
         Привязать преподавателя к курсу.
         
-        ⚠️ ВАЖНО: Триггер БД автоматически привяжет всех детей курса.
+        Привязка возможна только к курсу ВЕРХНЕГО УРОВНЯ: триггер БД `check_course_has_no_parents` отклоняет курс с родителем. Доступ к вложенным главам преподаватель получает рекурсивно по дереву — отдельной связи на каждую главу нет и не создаётся.
         Не нужно вручную привязывать детей!
         
         Args:
@@ -139,7 +141,7 @@ class TeacherCoursesRepository:
         """
         Отвязать преподавателя от курса.
         
-        ⚠️ ВАЖНО: Триггер БД автоматически отвяжет всех детей курса.
+        Отвязка снимает связь только с этим курсом. Каскада на вложенные главы нет: отдельных связей на них не существует.
         Не нужно вручную отвязывать детей!
         
         Args:

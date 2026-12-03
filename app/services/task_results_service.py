@@ -12,9 +12,51 @@ from app.schemas.checking import StudentAnswer, CheckResult
 from app.schemas.task_results import TaskResultCreate
 from app.services.base import BaseService
 from app.services.checking_service import CheckingService
+from app.services.learning_gaps_service import (
+    REAL_STUDENT_SOURCES,
+    learning_path_results_clause,
+    learning_path_results_filter,
+)
 
 # Learning Engine V1, этап 6: порог для PASS по последней попытке
 PASS_THRESHOLD_RATIO = 0.5
+
+# tsk-663: качество работ считается ТОЛЬКО по реальным сдачам ученика.
+#
+# На проде `task_results` на три четверти состоит из ручных зачётов
+# преподавателя (11 948 строк `manual_teacher` против 4 289 `spw_web`): у них
+# `is_correct = true` и полный балл по определению — это отметка «пройдено», а
+# не ответ. Пока они попадали в средние, статистика показывала 94.3% верных
+# вместо реальных 78.6% и средний балл 1.02 вместо 0.94 (замер по проду
+# 2026-08-25). Правило источника берём из `learning_gaps_service` — там оно
+# живёт в одном месте специально, чтобы такие запросы не заводили своё.
+#
+# Показатели ПРОХОЖДЕНИЯ (`progress_percent`, пройдено/не пройдено по последней
+# попытке, `completion_percentage`) считаются по-прежнему по всем источникам:
+# ручной зачёт — это законно пройденное задание, и вычесть его значило бы
+# показать ученика непроходящим там, где в кабинете у него всё зачтено.
+_REAL_STUDENT_RESULTS = TaskResults.source_system.in_(REAL_STUDENT_SOURCES)
+
+
+def _correct_percentage(correct_count: int, judged_count: int) -> float | None:
+    """Доля верных ответов среди ОЦЕНЁННЫХ попыток.
+
+    Раньше знаменателем были все попытки, и попытка с неизвестным результатом
+    (`is_correct IS NULL` — работа ещё не проверена либо признак не проставлен
+    на старых записях) считалась неверной. На задании с единственной такой
+    попыткой карточка показывала «верных ответов 0 %», хотя верных не ноль, а
+    неизвестно: методист читал это как «задание все проваливают».
+
+    Найдено аудитом 2026-07-30; на проде затронуто 3 задания из 12419 попыток —
+    мало по объёму, но вывод по такому заданию делается ложный.
+
+    :param correct_count: сколько попыток оценены как верные.
+    :param judged_count: сколько попыток вообще оценены (не NULL).
+    :returns: процент либо ``None``, если оценённых попыток нет.
+    """
+    if judged_count <= 0:
+        return None
+    return round(correct_count / judged_count * 100, 2)
 
 
 class TaskResultsService(BaseService[TaskResults]):
@@ -40,6 +82,7 @@ class TaskResultsService(BaseService[TaskResults]):
         check_result: CheckResult,
         source_system: str = "system",
         metrics: Any | None = None,
+        code_review: Any | None = None,
         count_retry: int = 0,
         commit: bool = True,
     ) -> TaskResults:
@@ -53,7 +96,10 @@ class TaskResultsService(BaseService[TaskResults]):
         :param answer: Исходный ответ ученика (StudentAnswer).
         :param check_result: Результат проверки (CheckResult).
         :param source_system: Источник системы.
-        :param metrics: Доп. метрики (опционально).
+        :param metrics: Доп. метрики (опционально). ВНИМАНИЕ: это поле ручной проверки —
+            `manual-check` его перезаписывает. Машинную оценку класть в `code_review`.
+        :param code_review: Машинная оценка работы (tsk-302): чистота кода, признак
+            ИИ-авторства, время решения. Ученику не показывается.
         :param count_retry: Номер попытки/кол-во попыток.
         :param commit: Если False — только flush (для внешней транзакции, tsk-273:
             запись идёт внутри критической секции под advisory-lock, коммит — снаружи).
@@ -63,6 +109,7 @@ class TaskResultsService(BaseService[TaskResults]):
             user_id=user_id,
             task_id=task_id,
             metrics=metrics,
+            code_review=code_review,
             count_retry=count_retry,
             attempt_id=attempt_id,
             answer_json=answer.model_dump(),
@@ -180,10 +227,26 @@ class TaskResultsService(BaseService[TaskResults]):
         task_ids: List[int] | None = None,
     ) -> List[Tuple[int, int, int, int]]:
         """
-        Последняя завершённая попытка по каждой паре (user_id, task_id).
+        Последний результат по каждой паре (user_id, task_id).
         Возвращает список (user_id, task_id, score, max_score). max_score может быть 0.
+
+        tsk-670: раньше здесь стояло `a.finished_at IS NOT NULL` — «последняя
+        ЗАВЕРШЁННАЯ попытка». В модели LMS попытка курсового уровня: одна на пару
+        (ученик, курс), она копит результаты многих заданий и закрывается только
+        когда курс пройден до конца (кабинет зовёт `POST /attempts/{id}/finish`
+        лишь при `next-item = none`). Ручной зачёт (tsk-297) своей служебной
+        попытке `finished_at` не ставит вовсе. На проде признак завершения стоял
+        у 91 попытки из 12 611 (0.7 %), поэтому `progress_percent`,
+        пройдено/не пройдено и `last_*` почти у всех отдавали нули: у ученика
+        с 291 решённым заданием на экране было «прогресс 0 %».
+
+        Правило «пройдено» здесь теперь ТО ЖЕ, что в
+        `learning_engine.compute_task_state` и в `me_service` (tsk-261): последний
+        результат по заданию, попытка не аннулирована. Тот же дефект в тех же
+        словах уже чинили в `me_service`; здесь он дожил до сегодня.
         """
-        conditions = ["a.finished_at IS NOT NULL", "a.cancelled_at IS NULL"]
+        # tsk-992: сдача повтора не меняет «пройдено» по заданию.
+        conditions = ["a.cancelled_at IS NULL", learning_path_results_filter("tr")]
         params: Dict[str, Any] = {}
         if user_id is not None:
             conditions.append("tr.user_id = :user_id")
@@ -201,7 +264,7 @@ class TaskResultsService(BaseService[TaskResults]):
                     COALESCE(tr.max_score, 0) AS max_score,
                     ROW_NUMBER() OVER (
                         PARTITION BY tr.user_id, tr.task_id
-                        ORDER BY a.finished_at DESC, a.id DESC
+                        ORDER BY tr.submitted_at DESC, tr.id DESC
                     ) AS rn
                 FROM task_results tr
                 INNER JOIN attempts a ON a.id = tr.attempt_id
@@ -284,6 +347,7 @@ class TaskResultsService(BaseService[TaskResults]):
                 INNER JOIN tasks t ON t.id = tr.task_id
                 WHERE tr.user_id = :uid
                   AND a.cancelled_at IS NULL
+                  AND {learning_path_results_filter("tr")}
                   {course_filter}
             )
             SELECT task_id,
@@ -297,6 +361,9 @@ class TaskResultsService(BaseService[TaskResults]):
                    MAX(submitted_at) AS last_at
             FROM src
             GROUP BY task_id
+            -- tsk-996: порядок строк задаёт порядок уроков при равном first_at
+            -- (сортировка ниже стабильна) — фиксируем тот, что давал Sort.
+            ORDER BY task_id
         """)
         detail_rows = (await db.execute(detail_sql, params)).fetchall()
 
@@ -447,7 +514,11 @@ class TaskResultsService(BaseService[TaskResults]):
             select(func.count(TaskResults.id))
             .select_from(TaskResults)
             .join(Attempts, TaskResults.attempt_id == Attempts.id)
-            .where(TaskResults.task_id == task_id, Attempts.cancelled_at.is_(None))
+            .where(
+                TaskResults.task_id == task_id,
+                Attempts.cancelled_at.is_(None),
+                _REAL_STUDENT_RESULTS,
+            )
         )
         total_result = await db.execute(total_query)
         total_attempts = total_result.scalar() or 0
@@ -460,7 +531,7 @@ class TaskResultsService(BaseService[TaskResults]):
                 "task_id": task_id,
                 "total_attempts": 0,
                 "average_score": 0.0,
-                "correct_percentage": 0.0,
+                "correct_percentage": None,
                 "min_score": 0,
                 "max_score": 0,
                 "score_distribution": {},
@@ -478,25 +549,33 @@ class TaskResultsService(BaseService[TaskResults]):
             select(
                 func.avg(TaskResults.score).label("avg_score"),
                 func.sum(case((TaskResults.is_correct == True, 1), else_=0)).label("correct_count"),
+                # Знаменатель — только ОЦЕНЁННЫЕ попытки (tsk-433, аудит
+                # 2026-07-30): раньше делили на все, и попытка с неизвестным
+                # результатом попадала в знаменатель как неверная.
+                func.count(TaskResults.is_correct).label("judged_count"),
                 func.min(TaskResults.score).label("min_score"),
                 func.max(TaskResults.score).label("max_score"),
             )
             .select_from(TaskResults)
             .join(Attempts, TaskResults.attempt_id == Attempts.id)
-            .where(TaskResults.task_id == task_id, Attempts.cancelled_at.is_(None))
+            .where(
+                TaskResults.task_id == task_id,
+                Attempts.cancelled_at.is_(None),
+                _REAL_STUDENT_RESULTS,
+            )
         )
         stats_result = await db.execute(stats_query)
         stats_row = stats_result.first()
 
         average_score = float(stats_row.avg_score or 0)
         correct_count = stats_row.correct_count or 0
-        correct_percentage = (correct_count / total_attempts * 100) if total_attempts > 0 else 0.0
+        correct_percentage = _correct_percentage(correct_count, stats_row.judged_count or 0)
 
         return {
             "task_id": task_id,
             "total_attempts": total_attempts,
             "average_score": round(average_score, 2),
-            "correct_percentage": round(correct_percentage, 2),
+            "correct_percentage": correct_percentage,
             "min_score": stats_row.min_score or 0,
             "max_score": stats_row.max_score or 0,
             "score_distribution": {},
@@ -531,7 +610,7 @@ class TaskResultsService(BaseService[TaskResults]):
                 "course_id": course_id,
                 "total_attempts": 0,
                 "average_score": 0.0,
-                "correct_percentage": 0.0,
+                "correct_percentage": None,
                 "tasks_count": 0,
                 "progress_percent": 0.0,
                 "passed_tasks_count": 0,
@@ -554,12 +633,15 @@ class TaskResultsService(BaseService[TaskResults]):
                 func.count(TaskResults.id).label("total_attempts"),
                 func.avg(TaskResults.score).label("avg_score"),
                 func.sum(case((TaskResults.is_correct == True, 1), else_=0)).label("correct_count"),
+                # См. пояснение у статистики по заданию: считаем от оценённых.
+                func.count(TaskResults.is_correct).label("judged_count"),
             )
             .select_from(TaskResults)
             .join(Attempts, TaskResults.attempt_id == Attempts.id)
             .where(
                 TaskResults.task_id.in_(task_ids),
                 Attempts.cancelled_at.is_(None),
+                _REAL_STUDENT_RESULTS,
             )
         )
         stats_result = await db.execute(stats_query)
@@ -568,13 +650,13 @@ class TaskResultsService(BaseService[TaskResults]):
         total_attempts = stats_row.total_attempts or 0
         average_score = float(stats_row.avg_score or 0)
         correct_count = stats_row.correct_count or 0
-        correct_percentage = (correct_count / total_attempts * 100) if total_attempts > 0 else 0.0
+        correct_percentage = _correct_percentage(correct_count, stats_row.judged_count or 0)
 
         return {
             "course_id": course_id,
             "total_attempts": total_attempts,
             "average_score": round(average_score, 2),
-            "correct_percentage": round(correct_percentage, 2),
+            "correct_percentage": correct_percentage,
             "tasks_count": len(task_ids),
             "progress_percent": round(progress_percent, 2),
             "passed_tasks_count": last_passed,
@@ -609,15 +691,40 @@ class TaskResultsService(BaseService[TaskResults]):
                 func.count(TaskResults.id).label("total_attempts"),
                 func.avg(TaskResults.score).label("avg_score"),
                 func.sum(case((TaskResults.is_correct == True, 1), else_=0)).label("correct_count"),
+                # См. `_correct_percentage`: знаменатель — оценённые попытки.
+                func.count(TaskResults.is_correct).label("judged_count"),
+            )
+            .select_from(TaskResults)
+            .join(Attempts, TaskResults.attempt_id == Attempts.id)
+            .where(
+                TaskResults.user_id == user_id,
+                Attempts.cancelled_at.is_(None),
+                _REAL_STUDENT_RESULTS,
+            )
+        )
+        stats_result = await db.execute(stats_query)
+        stats_row = stats_result.first()
+
+        # tsk-663: сумма баллов и `completion_percentage` — про ПРОЙДЕННОЕ, а не
+        # про качество сдач, поэтому здесь ручные зачёты остаются. Иначе ученик,
+        # которому перенесли прошлый прогресс, показывал бы прогресс близкий к
+        # нулю при полностью зачтённых курсах в кабинете.
+        totals_query = (
+            select(
                 func.sum(TaskResults.max_score).label("total_max_score"),
                 func.sum(TaskResults.score).label("total_score"),
             )
             .select_from(TaskResults)
             .join(Attempts, TaskResults.attempt_id == Attempts.id)
-            .where(TaskResults.user_id == user_id, Attempts.cancelled_at.is_(None))
+            .where(
+                TaskResults.user_id == user_id,
+                Attempts.cancelled_at.is_(None),
+                # tsk-992/tsk-994: повтор и итоговый срез не добавляют баллов
+                # к прохождению.
+                learning_path_results_clause(TaskResults.source_system),
+            )
         )
-        stats_result = await db.execute(stats_query)
-        stats_row = stats_result.first()
+        totals_row = (await db.execute(totals_query)).first()
 
         total_attempts = stats_row.total_attempts or 0
         hints_total, hints_text, hints_video = await get_hint_open_counts(db, user_id=user_id)
@@ -627,7 +734,7 @@ class TaskResultsService(BaseService[TaskResults]):
                 "user_id": user_id,
                 "total_attempts": 0,
                 "average_score": 0.0,
-                "correct_percentage": 0.0,
+                "correct_percentage": None,
                 "total_score": 0,
                 "total_max_score": 0,
                 "completion_percentage": 0.0,
@@ -646,16 +753,16 @@ class TaskResultsService(BaseService[TaskResults]):
 
         average_score = float(stats_row.avg_score or 0)
         correct_count = stats_row.correct_count or 0
-        correct_percentage = (correct_count / total_attempts * 100) if total_attempts > 0 else 0.0
-        total_score = stats_row.total_score or 0
-        total_max_score = stats_row.total_max_score or 0
+        correct_percentage = _correct_percentage(correct_count, stats_row.judged_count or 0)
+        total_score = totals_row.total_score or 0
+        total_max_score = totals_row.total_max_score or 0
         completion_percentage = (total_score / total_max_score * 100) if total_max_score and total_max_score > 0 else 0.0
 
         return {
             "user_id": user_id,
             "total_attempts": total_attempts,
             "average_score": round(average_score, 2),
-            "correct_percentage": round(correct_percentage, 2),
+            "correct_percentage": correct_percentage,
             "total_score": total_score,
             "total_max_score": total_max_score,
             "completion_percentage": round(completion_percentage, 2),

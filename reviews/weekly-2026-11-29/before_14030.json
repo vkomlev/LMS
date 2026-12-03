@@ -1,0 +1,64 @@
+{
+  "task_content": {
+    "code": null,
+    "stem": "<html><body><p>Напишите программу, которая перебирает целые числа, бо́льшие 1 103 285 717, в порядке возрастания и ищет среди них числа,<br/>представленные в виде произведения ровно двух простых множителей, не обязательно различных, каждый из которых ровно один раз содержит в своей записи 16 (16 – идущие подряд друг за другом в указанном порядке цифры 1 и 6).<br/>В ответе в первом столбце таблицы запишите первые 5 найденных чисел в порядке возрастания, а во втором столбце – для каждого из них соответствующий наименьший найденный множитель.<br/>Количество строк в таблице для ответа избыточно.</p></body></html>",
+    "tags": null,
+    "type": "TBL_COM",
+    "media": null,
+    "table": {
+      "columns": 2,
+      "column_titles": null
+    },
+    "title": "Демоверсия ЕГЭ-2027, задание 25",
+    "prompt": null,
+    "scales": null,
+    "options": null,
+    "has_hints": false,
+    "course_uid": null,
+    "hints_text": [],
+    "hints_video": [],
+    "difficulty_code": null,
+    "multiline_answer": false
+  },
+  "solution_rules": {
+    "quiz": null,
+    "table": {
+      "row_order_matters": true
+    },
+    "io_tests": null,
+    "max_score": 1,
+    "penalties": {
+      "wrong_answer": 0,
+      "extra_wrong_mc": 0,
+      "missing_answer": 0
+    },
+    "auto_check": true,
+    "diagnostic": false,
+    "turtle_sim": null,
+    "text_answer": null,
+    "scoring_mode": "all_or_nothing",
+    "short_answer": {
+      "regex": null,
+      "use_regex": false,
+      "normalization": [
+        "trim",
+        "lower",
+        "strip_punctuation",
+        "collapse_spaces"
+      ],
+      "accepted_answers": [
+        {
+          "score": 1,
+          "value": "1103299319 1693\\n1103309477 1693\\n1103322107 16187\\n1103323021 1693\\n1103328547 3169"
+        }
+      ]
+    },
+    "partial_rules": [],
+    "correct_options": [],
+    "grading_criteria": null,
+    "partial_auto_check": false,
+    "requires_attachment": false,
+    "custom_scoring_config": null,
+    "manual_review_required": false
+  }
+}

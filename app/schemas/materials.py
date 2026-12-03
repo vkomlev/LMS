@@ -15,6 +15,25 @@ from app.schemas.content_requirement import RequirementLevel
 
 # ---------- CRUD схемы ----------
 
+#: tsk-1247: уровень обязательности тренажёра. В LMS `skippable` идёт в счёт
+#: обязательного (движок next-item его выдаёт, процент курса его ждёт —
+#: `requirement_override_service.REQUIRED_LEVELS`), а «необязательный и не
+#: блокирует продвижение» — это `recommended`: вне обхода и вне счётчиков,
+#: но в программе курса виден. Тренажёр всегда пишется с этим уровнем.
+TRAINER_REQUIREMENT_LEVEL = "recommended"
+
+
+def trainer_requirement_level(material_type: Optional[str], level: Optional[str]) -> Optional[str]:
+    """Уровень, с которым материал реально пишется: у тренажёра — всегда `recommended`."""
+    if material_type == "trainer":
+        return TRAINER_REQUIREMENT_LEVEL
+    return level
+
+
+
+# tsk-1403: место материала в узле курса (`materials.placement`).
+MaterialPlacement = Literal["head", "after_children"]
+
 
 class MaterialCreate(BaseModel):
     """Создание материала. Контент валидируется по полю type."""
@@ -22,7 +41,7 @@ class MaterialCreate(BaseModel):
     title: str = Field(..., max_length=500, description="Заголовок материала")
     type: str = Field(
         ...,
-        description="Тип материала: text, video, audio, image, link, pdf, office_document, script, document",
+        description="Тип материала: text, video, audio, image, link, pdf, office_document, script, document, trainer (tsk-1247)",
     )
     content: Any = Field(..., description="Содержимое (структура зависит от type)")
     description: Optional[str] = None
@@ -33,6 +52,7 @@ class MaterialCreate(BaseModel):
     )
     is_active: bool = True
     requirement_level: RequirementLevel = "required"
+    placement: MaterialPlacement = "head"
     external_uid: Optional[str] = Field(default=None, max_length=255)
 
     @model_validator(mode="after")
@@ -43,6 +63,9 @@ class MaterialCreate(BaseModel):
                 object.__setattr__(self, "content", validated)
             except Exception as e:
                 raise ValueError(f"Некорректная структура content для типа '{self.type}': {e}")
+        object.__setattr__(
+            self, "requirement_level", trainer_requirement_level(self.type, self.requirement_level)
+        )
         return self
 
 
@@ -57,6 +80,13 @@ class MaterialUpdate(BaseModel):
     order_position: Optional[int] = None
     is_active: Optional[bool] = None
     requirement_level: Optional[RequirementLevel] = None
+    placement: Optional[MaterialPlacement] = Field(
+        default=None,
+        description=(
+            "tsk-1403: место материала в узле — head (до подкурсов) или "
+            "after_children (после подкурсов, при рубильнике NODE_AFTER_CHILDREN_ENABLED)"
+        ),
+    )
     external_uid: Optional[str] = Field(default=None, max_length=255)
 
     @model_validator(mode="after")
@@ -67,6 +97,9 @@ class MaterialUpdate(BaseModel):
                 object.__setattr__(self, "content", validated)
             except Exception as e:
                 raise ValueError(f"Некорректная структура content для типа '{self.type}': {e}")
+        if self.type == "trainer":
+            object.__setattr__(self, "requirement_level", TRAINER_REQUIREMENT_LEVEL)
+            self.model_fields_set.add("requirement_level")
         return self
 
 
@@ -82,9 +115,15 @@ class MaterialRead(BaseModel):
     order_position: Optional[int] = None
     is_active: bool
     requirement_level: RequirementLevel
+    placement: MaterialPlacement = "head"
     external_uid: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    # tsk-433: пометка ручной правки. Нужна клиенту, чтобы показать методисту,
+    # что эти поля источник больше не обновляет, и дать «вернуть к источнику».
+    # Без неё механизм работает, но остаётся невидимым — правка выглядит
+    # обычной, а материал тихо выпадает из-под управления источника.
+    content_provenance: Optional[dict[str, Any]] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -164,6 +203,20 @@ class MaterialBulkUpdateResponse(BaseModel):
 
 MaterialsBulkUpsertItemStatus = Literal["created", "updated", "unchanged", "error"]
 
+# tsk-467: отладочные прогоны публикатора ContentBackbone трижды (1, 3 и 6 июня)
+# записали в прод-БД `learn` тестовые материалы «Win»/«OK row» с телом
+# `hello`/`ok`. Порог по длине названия отклонён данными (короткие легитимные
+# названия массово встречаются — «Кэш», «Итог», см. tsk-467) — критерий
+# содержательный, не по длине: стоп-лист заведомо тестовых названий +
+# заведомо тестовое тело текстового материала.
+_JUNK_TITLES: frozenset[str] = frozenset({
+    "win", "ok row", "ok", "test", "hello", "foo", "bar",
+    "lorem", "lorem ipsum", "asdf", "qwerty", "123", "test row", "test title",
+})
+_JUNK_TEXT_BODIES: frozenset[str] = frozenset({
+    "ok", "hello", "test", "foo", "bar", "lorem ipsum", "asdf", "qwerty",
+})
+
 
 class MaterialsBulkUpsertItem(BaseModel):
     """Один элемент пакетного upsert материалов."""
@@ -173,7 +226,7 @@ class MaterialsBulkUpsertItem(BaseModel):
     title: str = Field(..., max_length=500)
     type: str = Field(
         ...,
-        description="Тип: text, video, audio, image, link, pdf, office_document, script, document",
+        description="Тип: text, video, audio, image, link, pdf, office_document, script, document, trainer (tsk-1247)",
     )
     content: Any = Field(..., description="Содержимое (структура по type)")
     description: Optional[str] = None
@@ -207,11 +260,28 @@ class MaterialsBulkUpsertItem(BaseModel):
         ),
     )
 
+    placement: MaterialPlacement = Field(
+        "head",
+        description=(
+            "tsk-1403: место в узле (head | after_children). Поле не передано: "
+            "при создании `head`, при обновлении НЕ меняется (ContentBackbone "
+            "его не шлёт, разметку делает методист). Передано явно — применяется, "
+            "если методист не правил его вручную (content_provenance)."
+        ),
+    )
+
     @field_validator("external_uid", mode="before")
     @classmethod
     def strip_external_uid(cls, v: Any) -> Any:
         if isinstance(v, str):
             return v.strip()
+        return v
+
+    @field_validator("title")
+    @classmethod
+    def title_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("title не может быть пустым")
         return v
 
     @model_validator(mode="after")
@@ -222,7 +292,37 @@ class MaterialsBulkUpsertItem(BaseModel):
                 object.__setattr__(self, "content", validated)
             except Exception as e:
                 raise ValueError(f"Некорректная структура content для типа '{self.type}': {e}")
+        if self.type == "trainer":
+            # tsk-1247: уровень тренажёра пишется всегда, даже если публикатор
+            # его не прислал, — иначе смена типа на trainer при переиздании
+            # оставила бы прежний `required` и тренажёр заблокировал бы путь.
+            object.__setattr__(self, "requirement_level", TRAINER_REQUIREMENT_LEVEL)
+            self.model_fields_set.add("requirement_level")
+        self._reject_known_junk()
         return self
+
+    def _reject_known_junk(self) -> None:
+        """tsk-467: заблокировать заведомо отладочные значения публикатора.
+
+        Не порог по длине (отклонён данными — короткие названия массово
+        легитимны), а содержательные признаки: точное совпадение названия
+        со стоп-листом ИЛИ текстовый материал, у которого всё тело — одно
+        из тестовых слов-заглушек (реальный учебный текст так не выглядит
+        независимо от длины названия).
+        """
+        normalized_title = self.title.strip().casefold()
+        if normalized_title in _JUNK_TITLES:
+            raise ValueError(
+                f"title '{self.title}' совпадает с известным тестовым значением "
+                "публикатора — публикация заблокирована (tsk-467)"
+            )
+        if self.type == "text" and isinstance(self.content, dict):
+            body = self.content.get("text")
+            if isinstance(body, str) and body.strip().casefold() in _JUNK_TEXT_BODIES:
+                raise ValueError(
+                    f"content.text '{body}' — тестовая заглушка-плейсхолдер, "
+                    "публикация заблокирована (tsk-467)"
+                )
 
 
 class MaterialsBulkUpsertRequest(BaseModel):

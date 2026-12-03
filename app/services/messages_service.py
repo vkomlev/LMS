@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.messages import Messages
 from app.models.users import Users
 from app.repos.messages_repo import MessagesRepository
+from app.services import messenger_channel_service, notify_email_mirror_service
 from app.services.base import BaseService
 from app.utils.exceptions import DomainError
 
@@ -99,6 +100,16 @@ class MessagesService(BaseService[Messages]):
             await db.commit()
             await db.refresh(msg)
 
+        # tsk-1253: дубль на почту ученику (рубильник в кабинете, выключен
+        # по умолчанию; сбой письма сообщение не роняет).
+        notify_email_mirror_service.schedule_teacher_message_mirror(
+            sender_id=msg.sender_id, recipient_id=msg.recipient_id,
+        )
+        # tsk-1253, этап Б: то же в ВК и MAX (свои рубильники, выключены).
+        messenger_channel_service.schedule_teacher_message(
+            sender_id=msg.sender_id, recipient_id=msg.recipient_id,
+            url=notify_email_mirror_service.cabinet_url("/me/messages"),
+        )
         return msg
 
     async def send_bulk(
@@ -445,7 +456,7 @@ class MessagesService(BaseService[Messages]):
         stmt = (
             stmt.where(model.sender_id.isnot(None))
             .group_by(model.sender_id)
-            .order_by(func.count().desc())
+            .order_by(func.count().desc(), model.sender_id.asc())
         )
 
         result = await db.execute(stmt)
@@ -483,7 +494,7 @@ class MessagesService(BaseService[Messages]):
                 model.sender_id.isnot(None),
             )
             .group_by(model.sender_id)
-            .order_by(func.count().desc())
+            .order_by(func.count().desc(), model.sender_id.asc())
         )
 
         res = await db.execute(stmt)
@@ -607,7 +618,7 @@ class MessagesService(BaseService[Messages]):
                 func.row_number()
                 .over(
                     partition_by=peer_id_expr,
-                    order_by=m.sent_at.desc(),
+                    order_by=(m.sent_at.desc(), m.id.desc()),
                 )
                 .label("rn"),
             )
@@ -648,7 +659,7 @@ class MessagesService(BaseService[Messages]):
             .join(Users, Users.id == base.c.peer_id)
             .outerjoin(unread, unread.c.peer_id == base.c.peer_id)
             .where(base.c.rn == 1)  # только последнее сообщение на peer
-            .order_by(base.c.last_sent_at.desc())
+            .order_by(base.c.last_sent_at.desc(), base.c.last_message_id.desc())
             .limit(limit)
             .offset(offset)
         )

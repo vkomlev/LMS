@@ -3,7 +3,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Body, Response, status, Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db
+from app.api.deps import get_async_db, get_db, require_role
+from app.auth.current_user import CurrentUser
 from app.schemas.user_courses import (
     UserCourseCreate,
     UserCourseRead,
@@ -13,6 +14,12 @@ from app.services.user_courses_service import UserCoursesService
 
 router = APIRouter(prefix="/user-courses", tags=["user_courses"])
 service = UserCoursesService()
+
+# tsk-433 Волна 3.2: отчисление ученика с курса доступно кабинету методиста.
+# Живёт под префиксом `/user-courses`, а не рядом с зачислением
+# (`POST /users/{id}/courses/bulk`) — из-за этого при разведке волны его легко
+# принять за отсутствующий. Роли те же, что на остальных записях по людям.
+_PEOPLE_WRITE_GATE = require_role("methodist", "admin")
 
 
 @router.post(
@@ -25,7 +32,7 @@ service = UserCoursesService()
         "**Особенности:**\n"
         "- Если `order_number` не указан (null), он проставится автоматически триггером БД\n"
         "- Пара (user_id, course_id) должна быть уникальной (составной PK)\n"
-        "- При попытке создать дубликат связи возвращается ошибка 400\n\n"
+        "- При попытке создать дубликат связи возвращается ошибка 409 Conflict\n\n"
         "**Использование:**\n"
         "Используется для привязки студента к курсу как из меню курсов, так и из меню студентов."
     ),
@@ -43,15 +50,23 @@ service = UserCoursesService()
                 }
             }
         },
-        400: {
-            "description": "Дубликат связи или некорректные данные",
+        403: {"description": "Invalid or missing API Key"},
+        409: {
+            "description": (
+                "Связь уже существует (студент уже привязан к курсу) ЛИБО курс "
+                "выведен из работы (`courses.is_active = false`, tsk-886) — "
+                "новых записей он не принимает."
+            ),
             "content": {
                 "application/json": {
-                    "example": {"detail": "Duplicate entry or invalid data"}
+                    "example": {
+                        "error": "domain_error",
+                        "detail": "Курс уже назначен этому ученику",
+                        "payload": {"user_id": 13, "course_id": 1},
+                    }
                 }
             }
         },
-        403: {"description": "Invalid or missing API Key"},
         422: {"description": "Ошибка валидации данных запроса"},
     },
 )
@@ -72,8 +87,8 @@ async def create_user_course(
     
     **Коды ответов:**
     - `201` - Связь успешно создана
-    - `400` - Дубликат связи (студент уже привязан к курсу) или некорректные данные
     - `403` - Неверный или отсутствующий API ключ
+    - `409` - Дубликат связи: студент уже привязан к курсу (tsk-574)
     - `422` - Ошибка валидации данных запроса
     """
     return await service.create(db, obj_in.model_dump())
@@ -164,7 +179,8 @@ async def update_user_course(
 async def delete_user_course(
     user_id: int = Path(..., description="ID пользователя (студента)", examples=[13, 14, 15]),
     course_id: int = Path(..., description="ID курса", examples=[1, 2, 3]),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_PEOPLE_WRITE_GATE),
 ):
     """
     Удалить связь пользователя и курса.

@@ -2,8 +2,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional, List
 
+from datetime import datetime
+
 from sqlalchemy import (
     Boolean,
+    DateTime,
+    ForeignKey,
     Integer,
     ForeignKeyConstraint,
     PrimaryKeyConstraint,
@@ -104,6 +108,27 @@ class Tasks(Base):
         nullable=True,
         comment="Позиция в курсе (NULL = автоматически в конец)",
     )
+    # tsk-1198: место задания прозрачного подкурса в списке курса-хозяина.
+    host_order_position: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        nullable=True,
+        comment="Место в списке заданий курса, для которого подкурс прозрачен",
+    )
+    # tsk-996 (ADR-0008): материал своего узла, сразу после которого задание
+    # стоит в учебном порядке (`app/services/node_sequence.py`). NULL — в конце
+    # узла. Инвариант «тот же курс или его прозрачный хозяин» (фаза D, миграция
+    # `tsk996_bank_anchor`) держит триггер `trg_tasks_anchor_guard`.
+    anchor_material_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("materials.id", ondelete="SET NULL", name="tasks_anchor_material_id_fkey"),
+        nullable=True,
+        comment="Материал того же курса, после которого стоит задание; NULL — в конце узла",
+    )
+    anchor_source: Mapped[Optional[str]] = mapped_column(
+        String(16),
+        nullable=True,
+        comment="Кто поставил якорь: manual (методист) или publish (публикатор)",
+    )
 
     is_active: Mapped[bool] = mapped_column(
         Boolean,
@@ -124,6 +149,39 @@ class Tasks(Base):
             "Происхождение difficulty_id (tsk-381): "
             "{canon: 1|2|3, source, evidence, decided_at, task}. "
             "NULL = значение ничем не подтверждено"
+        ),
+    )
+    content_provenance: Mapped[Optional[dict]] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment=(
+            "Происхождение содержимого задания (tsk-433): "
+            "{source, edited_at, edited_by, fields}. source=manual_web → "
+            "перечисленные поля не перезаписываются импортом. "
+            "NULL — правок руками не было. Не путать с difficulty_provenance."
+        ),
+    )
+    created_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("now()"),
+        nullable=True,
+        comment=(
+            "Когда задание заведено (tsk-692). NULL — заведено до появления "
+            "колонки: такое задание считается существовавшим всегда, и правило "
+            "«добавленное после прохождения приходит рекомендуемым» на него не "
+            "срабатывает"
+        ),
+    )
+    updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment=(
+            "Когда последний раз меняли содержимое задания — условие, правило "
+            "проверки, сложность, балл, курс, активность (tsk-760). Ставится "
+            "триггером БД trg_task_set_updated_at; перестановка order_position "
+            "правкой не считается. NULL — с момента введения отметки задание не "
+            "трогали. По этой колонке переиздание курса из ContentBackbone "
+            "решает, не затрёт ли оно правку, сделанную здесь руками"
         ),
     )
 

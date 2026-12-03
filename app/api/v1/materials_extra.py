@@ -5,27 +5,36 @@
 from __future__ import annotations
 
 import logging
-import mimetypes
-import os
 from collections import defaultdict
-from pathlib import Path
-from typing import Any, Dict, List
-from uuid import uuid4
+from typing import Any, Dict, List, Literal, Optional
+
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Body, Query, File, UploadFile, HTTPException, status
-from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_async_db, get_current_user
+from app.api.deps import get_db, get_async_db, get_current_user, require_role
 from app.auth.current_user import CurrentUser
 from app.core.config import Settings
 from app.repos.courses_repo import CoursesRepository
 from app.repos.materials_repo import MaterialsRepository
-from app.services.materials_acl_service import assert_material_access
+from app.services.materials_acl_service import (
+    assert_material_access,
+    assert_material_file_access,
+)
+from app.services.materials_service import (
+    MANUALLY_EDITABLE_FIELDS,
+    MANUALLY_PROTECTED_SERVICE_FIELDS,
+)
+from app.services.material_checkpoints_service import student_content
+from app.schemas.material_content import validate_material_content
 from app.services.courses_acl_service import assert_course_access
 from app.schemas.materials import (
+    TRAINER_REQUIREMENT_LEVEL,
     MaterialRead,
     MaterialReorderRequest,
     MaterialReorderResponse,
@@ -42,12 +51,20 @@ from app.schemas.materials import (
     MaterialsGoogleSheetsImportError,
     MaterialsImportByCourseItem,
 )
+from app.services import material_files_storage
+from app.services import trainers_service
 from app.services.materials_service import MaterialsService
 from app.services.google_sheets_service import GoogleSheetsService
 from app.services.materials_sheets_parser_service import MaterialsSheetsParserService
 from app.utils.exceptions import DomainError
 
 logger = logging.getLogger("api.materials_extra")
+
+# tsk-433 Волна 2.3: структурные операции (порядок элементов) переведены с
+# legacy `get_db` (APIKeyQuery — только `?api_key=` в query) на cookie + роль,
+# иначе кабинет методиста их дёрнуть не может. `is_service` в require_role
+# проходит без проверки роли — ТГ-боты продолжают работать как раньше.
+_STRUCTURE_GATE = require_role("methodist", "admin")
 
 router = APIRouter(tags=["materials"])
 materials_service = MaterialsService()
@@ -62,15 +79,27 @@ settings = Settings()
     "/materials/search",
     response_model=MaterialsListResponse,
     summary="Поиск материалов по title и external_uid",
+    responses={
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет искать материалы (нужна methodist/admin)"},
+    },
 )
 async def search_materials(
     q: str = Query(..., min_length=1, description="Строка поиска (title, external_uid)"),
     course_id: int | None = Query(None, description="Ограничить поиск курсом; при отсутствии — по всем курсам"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=500),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
 ) -> MaterialsListResponse:
-    """Глобальный поиск материалов по заголовку и external_uid. course_id опционально."""
+    """Глобальный поиск материалов по заголовку и external_uid. course_id опционально.
+
+    tsk-564: переведён с legacy `get_db` (любой валидный API-ключ) на
+    `_STRUCTURE_GATE` для единообразия с `/tasks/search` и остальными
+    структурными операциями этого файла (tsk-433 Волна 2.3). Материалы не
+    несут секрета уровня `solution_rules` — здесь это архитектурная
+    нестыковка (сирота вне паттерна авторизации файла), не утечка данных.
+    """
     items, total = await materials_service.search_materials(
         db, q, course_id=course_id, skip=skip, limit=limit
     )
@@ -114,6 +143,70 @@ async def materials_bulk_upsert(
     return result
 
 
+def _read_for(material: Any, *, privileged: bool, content: Any = None) -> MaterialRead:
+    """MaterialRead для вызывающего: ученику — без ответов контрольных точек (tsk-998).
+
+    Привилегированный (сервисный ключ, teacher / methodist / admin) получает
+    `content` целиком: на нём стоят правка методистом (PATCH отправляет content
+    назад — без точек он бы их стёр) и переиздание из ContentBackbone. Ученику —
+    проекция `student_content`: у точек нет `answer`/`explanation`, а при
+    выключенном `MATERIAL_CHECKPOINTS_ENABLED` нет самих точек. ORM-объект не
+    трогаем: правка его `content` ушла бы в базу при ближайшем flush.
+    """
+    read = MaterialRead.model_validate(material)
+    if privileged:
+        return read
+    if content is not None:
+        # tsk-1247: развилка «Всё понятно?» снята (`trainers_service.student_visible`).
+        read = read.model_copy(update={"content": content})
+    projected = student_content(read.content)
+    if projected is read.content:
+        return read
+    return read.model_copy(update={"content": projected})
+
+
+def _active_filter_for(
+    requested: Optional[bool],
+    *,
+    privileged: bool,
+    current_user: CurrentUser,
+    course_id: int,
+) -> Optional[bool]:
+    """Заставить список материалов курса отдавать ученику только активные (tsk-703).
+
+    tsk-695 закрыл выключенный материал в ручке чтения ОДНОГО материала, но
+    список курса остался открыт — и оптом: `is_active` по умолчанию (`None`)
+    означает «все материалы, и активные, и выключенные» (параметр заводился
+    под кабинет методиста, tsk-559). Ученику, имеющему доступ к курсу, один
+    запрос отдавал материалы ВМЕСТЕ С ТЕЛОМ (`MaterialRead.content`), включая
+    снятые с публикации. На проде 26.08.2026 — 458 выключенных материалов из
+    3551; в курсе 1064 это 64 из 65.
+
+    Близнец `_active_filter_for` в `tasks_extra.py` (tsk-699) — там то же
+    самое для `GET /tasks/by-course/{course_id}`.
+
+    Непривилегированному вызывающему фильтр принудительно `True` — в том
+    числе когда он явно попросил `is_active=false` (иначе параметр стал бы
+    прямой дверью к выключенным). Привилегированный (сервисный ключ,
+    teacher / methodist / admin) получает срез как просил: на этом стоят
+    кабинет методиста, переиздание из ContentBackbone (`get_materials_by_course`,
+    в т.ч. prune-логика `lesson_publisher`) и ТГ-боты методиста и преподавателя.
+
+    Экран программы курса в SPW правка не меняет: `use-course-syllabus`
+    запрашивает `?is_active=true` сам, ученический экран ТГ-бота
+    (`student_courses_base`) — тоже.
+    """
+    if privileged:
+        return requested
+    if requested is not True:
+        logger.info(
+            "tsk-703: force is_active=true for student user_id=%s course_id=%s "
+            "(requested=%s)",
+            current_user.id, course_id, requested,
+        )
+    return True
+
+
 @router.get(
     "/courses/{course_id}/materials",
     response_model=MaterialsListResponse,
@@ -122,7 +215,7 @@ async def materials_bulk_upsert(
 async def list_course_materials(
     course_id: int,
     q: str | None = Query(None, description="Поиск по заголовку и external_uid (в рамках курса)"),
-    is_active: bool | None = Query(None, description="Фильтр по активности. По умолчанию (null) — все материалы (и активные, и неактивные)."),
+    is_active: bool | None = Query(None, description="Фильтр по активности. По умолчанию (null) — все материалы (и активные, и неактивные). Только для привилегированного вызывающего: ученику список всегда фильтруется по is_active=true (tsk-703)."),
     type: str | None = Query(None, alias="type", description="Фильтр по типу материала"),
     order_by: str = Query("order_position", description="Сортировка: order_position, title, created_at"),
     skip: int = Query(0, ge=0),
@@ -133,21 +226,45 @@ async def list_course_materials(
     """Возвращает материалы курса с фильтрацией и пагинацией. Параметр q — поиск по title и external_uid (ILIKE).
     total — число материалов, удовлетворяющих фильтрам (не путать с max order_position: позиции могут иметь пропуски).
 
-    Y-5.2: cookie+ACL через assert_course_access. Service-key bypass сохранён."""
-    await assert_course_access(db, current_user=current_user, course_id=course_id)
+    Y-5.2: cookie+ACL через assert_course_access. Service-key bypass сохранён.
+
+    tsk-703: ученику список принудительно фильтруется по `is_active=true`
+    (см. `_active_filter_for`). Раньше возвращаемое значение
+    `assert_course_access` здесь не использовалось вовсе — признак
+    привилегированности отбрасывался, и фильтр применялся как попросили."""
+    privileged = await assert_course_access(
+        db, current_user=current_user, course_id=course_id,
+    )
     items, total = await materials_service.list_by_course(
         db,
         course_id,
         q=q,
-        is_active=is_active,
+        is_active=_active_filter_for(
+            is_active,
+            privileged=privileged,
+            current_user=current_user,
+            course_id=course_id,
+        ),
         type_filter=type,
         order_by=order_by,
         skip=skip,
         limit=limit,
+        # tsk-1247: при выключенном TRAINERS_ENABLED тренажёров ученику нет —
+        # фильтр в SQL, чтобы пагинация и total не расходились.
+        exclude_types=(
+            None if privileged or trainers_service.trainers_enabled()
+            else [trainers_service.TRAINER_TYPE]
+        ),
     )
+    replaced: dict[int, Any] = {}
+    if not privileged:
+        items, replaced = await trainers_service.student_visible(db, items)
     logger.info("list_course_materials course_id=%s total=%s skip=%s limit=%s", course_id, total, skip, limit)
     return MaterialsListResponse(
-        items=[MaterialRead.model_validate(m) for m in items],
+        items=[
+            _read_for(m, privileged=bool(privileged), content=replaced.get(m.id))
+            for m in items
+        ],
         total=total,
         skip=skip,
         limit=limit,
@@ -162,7 +279,8 @@ async def list_course_materials(
 async def reorder_course_materials(
     course_id: int,
     body: MaterialReorderRequest = Body(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
 ) -> MaterialReorderResponse:
     """Массовое изменение порядка материалов. Триггер БД пересчитает позиции."""
     material_orders = [{"material_id": x.material_id, "order_position": x.order_position} for x in body.material_orders]
@@ -234,6 +352,9 @@ async def copy_material(
 )
 async def get_course_materials_stats(
     course_id: int,
+    # tsk-433: остаётся на legacy-гейте — карточка курса в веб-кабинете считает
+    # материалы по основному списку (`/courses/{id}/materials`, уже под cookie),
+    # отдельный агрегат ей не нужен. Не расширяем доступ без потребителя.
     db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
     """Возвращает total, by_type, active, inactive."""
@@ -244,10 +365,17 @@ async def get_course_materials_stats(
 
 @router.post(
     "/materials/upload",
-    summary="Загрузить файл для использования в контенте материала",
+    summary="Загрузить файл для использования в контенте материала (tsk-516: auth + роль)",
+    responses={
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет загружать файлы материалов"},
+        413: {"description": "Файл больше MAX_ATTACHMENT_SIZE_BYTES"},
+        503: {"description": "Хранилище не приняло файл, url не выдан (tsk-520)"},
+    },
 )
 async def upload_material_file(
     file: UploadFile = File(..., description="Файл (PDF, документ, изображение и т.д.)"),
+    current_user: CurrentUser = Depends(require_role("methodist", "admin")),
 ) -> Dict[str, str]:
     """
     Загружает файл на сервер. Возвращает url для подстановки в content материала
@@ -259,56 +387,86 @@ async def upload_material_file(
     источники (наш файл и внешняя ссылка могут сосуществовать в content.sources).
 
     Лимит размера: MAX_ATTACHMENT_SIZE_BYTES (по умолчанию 10 MB).
-    Файлы сохраняются в MATERIALS_UPLOAD_DIR (по умолчанию uploads/materials).
+
+    tsk-520: файл уходит в S3-хранилище под именем `<sha256hex>.<ext>` — то же
+    адресование по содержимому, что у медиа заданий (ADR-0040/0047). Раньше он
+    ложился на диск приложения, который не переживает переезд машины: в tsk-519
+    БД перенесли, каталог загрузок нет, и материал полгода ссылался на файл,
+    которого на сервере не было. Без настроенных ключей S3 (dev) файл
+    по-прежнему пишется в MATERIALS_UPLOAD_DIR, но уже под CAS-именем.
+
+    tsk-516: раньше загрузка была открыта анониму — вторая половина той же
+    дыры, что и скачивание. Сервисный ключ (`?api_key=` / X-API-Key) проходит
+    через `require_role` без проверки роли, поэтому TG_LMS работает как прежде.
     """
-    settings.materials_upload_dir.mkdir(parents=True, exist_ok=True)
     original = file.filename or "file"
-    safe_name = f"{uuid4().hex}_{original}"
-    file_path = settings.materials_upload_dir / safe_name
-
-    total = 0
     try:
-        with open(file_path, "wb") as f:
-            while True:
-                chunk = await file.read(settings.attachment_chunk_size)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > settings.max_attachment_size_bytes:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail=f"Файл слишком большой. Максимум {settings.max_attachment_size_bytes} байт",
-                    )
-                f.write(chunk)
-    except HTTPException:
-        if file_path.exists():
-            try:
-                file_path.unlink()
-            except Exception:
-                pass
-        raise
+        sha_ext, total = await material_files_storage.store_upload(file)
+    except DomainError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
-    url_path = f"/api/v1/materials/files/{safe_name}"
-    logger.info("upload_material_file filename=%s size=%s url=%s", original, total, url_path)
+    url_path = f"/api/v1/materials/files/{sha_ext}"
+    logger.info(
+        "upload_material_file filename=%s size=%s url=%s хранилище=%s",
+        original, total, url_path, "s3" if material_files_storage.s3_enabled() else "диск",
+    )
     return {"url": url_path, "filename": original}
 
 
 @router.get(
     "/materials/files/{file_id}",
-    summary="Скачать загруженный файл материала",
+    summary="Скачать загруженный файл материала (tsk-516: auth + ACL)",
+    responses={
+        200: {"description": "Файл найден и доступен"},
+        400: {"description": "Недопустимый file_id"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Нет доступа к курсу материала, которому принадлежит файл"},
+        404: {"description": "Файл не найден"},
+        503: {"description": "Хранилище файлов недоступно (tsk-520)"},
+    },
 )
-async def download_material_file(file_id: str):
+async def download_material_file(
+    file_id: str,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(get_current_user),
+):
     """
     Отдаёт файл по идентификатору (имя файла, выданное при upload).
     Идентификатор не должен содержать / или ..
+
+    tsk-516: раньше эндпоинт не проверял ничего — прямая ссылка открывалась
+    анониму и отчисленному ученику, в отличие от соседнего
+    `GET /materials/{id}`. Доступ считается по курсу материала, в `content`
+    которого вписан url файла (см. `assert_material_file_access`).
+
+    Порядок проверок умышленный: авторизация и ACL идут ДО обращения к
+    хранилищу, иначе разница между 404 и 200 сама по себе выдавала бы анониму,
+    какие файлы существуют.
+
+    tsk-520: содержимое приходит из S3 и отдаётся потоком через приложение.
+    Прямая ссылка на бакет клиенту не выдаётся намеренно — редирект (как у
+    публичного `/api/v1/media`) обошёл бы проверку доступа выше. Файлы,
+    загруженные до tsk-520, читаются с диска — запасной путь в `open_file`.
     """
-    if "/" in file_id or ".." in file_id:
+    if "/" in file_id or "\\" in file_id or ".." in file_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Недопустимый file_id")
-    file_path = settings.materials_upload_dir / file_id
-    if not file_path.exists() or not file_path.is_file():
+
+    await assert_material_file_access(db, current_user=current_user, file_id=file_id)
+
+    try:
+        opened = await material_files_storage.open_file(file_id)
+    except DomainError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+    if opened is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Файл не найден")
-    media_type = mimetypes.guess_type(file_id)[0] or "application/octet-stream"
-    return FileResponse(path=str(file_path), media_type=media_type, filename=file_id)
+
+    stream, media_type = opened
+    return StreamingResponse(
+        stream,
+        media_type=media_type,
+        headers={"Content-Disposition": f'inline; filename="{file_id}"'},
+    )
 
 
 @router.post(
@@ -525,7 +683,7 @@ async def import_materials_from_google_sheets(
         200: {"description": "Материал найден и доступен"},
         401: {"description": "Не аутентифицирован"},
         403: {"description": "Student не зачислен в курс материала"},
-        404: {"description": "Материал не существует"},
+        404: {"description": "Материал не существует либо выключен (для ученика)"},
     },
 )
 async def get_material_by_id(
@@ -541,6 +699,18 @@ async def get_material_by_id(
     через `app.include_router(materials_extra,...)`. FastAPI matching first
     wins → этот handler перекрывает CRUD GET /materials/{id} (cookie auth +
     ACL по дереву user_courses + course_parents).
+
+    tsk-695: выключенный материал (`is_active = false`) ученику не отдаётся.
+    Программа курса и учебный движок фильтруют по `is_active` давно, а эта
+    ручка — нет: старая закладка или сохранённая ссылка открывала снятый с
+    публикации материал целиком, с меткой «Обязательно» (проверено живьём
+    на проде 26.08.2026, материал 356; на тот момент таких материалов 458).
+    Привилегированные (сервисный ключ, teacher / methodist / admin) выключенный
+    материал видят по-прежнему — на нём стоит кабинет методиста и предпросмотр.
+
+    404, а не 403: ученику выключенный материал неотличим от удалённого, и
+    SPW уже рисует на 404 «Материал недоступен» со ссылкой на следующий шаг.
+    Разница между 403 и 404 сама по себе выдавала бы факт существования.
     """
     from app.models.materials import Materials  # noqa: PLC0415 — circular avoid
 
@@ -548,7 +718,179 @@ async def get_material_by_id(
     material = result.scalar_one_or_none()
     if material is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Материал не найден")
-    await assert_material_access(
+    privileged = await assert_material_access(
         db, current_user=current_user, material_course_id=material.course_id,
+    )
+    if not privileged and not material.is_active:
+        logger.info(
+            "tsk-695: deny student user_id=%s material_id=%s (is_active=false)",
+            current_user.id, material_id,
+        )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Материал не найден")
+    replaced: dict[int, Any] = {}
+    if not privileged:
+        shown, replaced = await trainers_service.student_visible(db, [material])
+        if not shown:
+            # tsk-1247: тренажёр при выключенном рубильнике — как удалённый.
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Материал не найден")
+    # tsk-998: ученику — без правильных ответов контрольных точек.
+    return _read_for(material, privileged=privileged, content=replaced.get(material.id))
+
+
+# ---------------------------------------------------------------------------
+# tsk-433: правка материала методистом из кабинета (cookie + роль)
+# ---------------------------------------------------------------------------
+
+
+class MaterialManualPatch(BaseModel):
+    """Поля материала, которые методист правит через кабинет.
+
+    Умышленно уже, чем `MaterialUpdate`: `type`, `course_id` и `external_uid`
+    из веба не меняются — это ключи, по которым материал сопоставляется с
+    источником, и их правка руками рассинхронизировала бы импорт.
+    """
+
+    title: Optional[str] = Field(default=None, max_length=500)
+    content: Optional[Any] = None
+    description: Optional[str] = None
+    caption: Optional[str] = None
+    is_active: Optional[bool] = None
+    order_position: Optional[int] = None
+    requirement_level: Optional[str] = None
+    # tsk-1403: место в узле; правка ставит пометку, импорт её не перебивает.
+    placement: Optional[Literal["head", "after_children"]] = None
+
+
+@router.patch(
+    "/materials/{material_id}",
+    response_model=MaterialRead,
+    summary="Правка материала методистом (tsk-433: cookie auth + роль)",
+    responses={
+        200: {"description": "Материал обновлён"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет править материалы"},
+        404: {"description": "Материал не существует"},
+        422: {"description": "Некорректная структура content для типа материала"},
+    },
+)
+async def patch_material_manual(
+    material_id: int,
+    payload: MaterialManualPatch = Body(...),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(require_role("methodist", "admin")),
+) -> Any:
+    """Обновить материал и пометить правленые поля как ручные.
+
+    Зачем отдельный обработчик, а не generic CRUD `PUT /materials/{id}`: тот
+    сидит на `Depends(get_db)` и принимает только `?api_key=` в query —
+    браузеру по cookie он недоступен. Регистрируется здесь, потому что
+    `materials_extra` подключён в `main.py` раньше CRUD-роутера и перекрывает
+    маршрут (тем же приёмом Y-5.1 сделал `GET /materials/{id}`).
+
+    Правленые поля записываются в `content_provenance`, и `bulk_upsert` их
+    больше не перезаписывает (tsk-433) — иначе ближайшее переиздание из
+    источника молча вернуло бы прежний текст.
+    """
+    from app.models.materials import Materials  # noqa: PLC0415 — circular avoid
+
+    result = await db.execute(select(Materials).where(Materials.id == material_id))
+    material = result.scalar_one_or_none()
+    if material is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Материал не найден")
+
+    changed = payload.model_dump(exclude_unset=True)
+    if not changed:
+        return material
+
+    if "content" in changed and changed["content"] is not None:
+        try:
+            changed["content"] = validate_material_content(material.type, changed["content"])
+        except Exception as e:  # noqa: BLE001 — сообщение уходит в 422 клиенту
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"Некорректная структура content для типа '{material.type}': {e}",
+            ) from e
+    if material.type == "trainer" and "requirement_level" in changed:
+        # tsk-1247: тренажёр не блокирует продвижение — уровень всегда recommended.
+        changed["requirement_level"] = TRAINER_REQUIREMENT_LEVEL
+    if material.type == "trainer" and changed.get("content") is not None:
+        conflict = await trainers_service.slug_conflict(
+            db, changed["content"], exclude_id=material.id
+        )
+        if conflict:
+            raise HTTPException(status.HTTP_409_CONFLICT, conflict)
+
+    # Пометку ставим только на контентные поля: служебные (активность, порядок,
+    # уровень) импорт и так не трогает без явной передачи (tsk-377/378/407),
+    # защищать их провенансом незачем.
+    # tsk-1403: `placement` — служебное, но размеченное руками место импорт
+    # не должен перебивать даже явной передачей, поэтому оно тоже в пометке.
+    content_fields = sorted(
+        set(changed) & (MANUALLY_EDITABLE_FIELDS | MANUALLY_PROTECTED_SERVICE_FIELDS)
+    )
+    for field, value in changed.items():
+        setattr(material, field, value)
+
+    if content_fields:
+        previous = material.content_provenance if isinstance(material.content_provenance, dict) else {}
+        previously_marked = previous.get("fields") if previous.get("source") == "manual_web" else []
+        merged = sorted(
+            set(content_fields) | {f for f in (previously_marked or []) if isinstance(f, str)}
+        )
+        material.content_provenance = {
+            "source": "manual_web",
+            "edited_at": datetime.now(timezone.utc).isoformat(),
+            "edited_by": current_user.id,
+            "fields": merged,
+        }
+
+    await db.commit()
+    await db.refresh(material)
+    logger.info(
+        "tsk-433: материал %s правлен вручную пользователем %s, поля=%s",
+        material_id,
+        current_user.id,
+        content_fields or "(только служебные)",
+    )
+    return material
+
+
+@router.delete(
+    "/materials/{material_id}/manual-edit",
+    response_model=MaterialRead,
+    summary="Вернуть материал под управление источника (tsk-433)",
+    responses={
+        200: {"description": "Пометка снята, импорт снова обновляет материал"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет"},
+        404: {"description": "Материал не существует"},
+    },
+)
+async def clear_material_manual_edit(
+    material_id: int,
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(require_role("methodist", "admin")),
+) -> Any:
+    """Снять пометку ручной правки.
+
+    Содержимое при этом не откатывается — вернуть прежний текст должен
+    источник при ближайшем переиздании. Молча подменять содержимое здесь
+    было бы хуже: методист не ожидает, что «вернуть к источнику» сотрёт
+    его текст мгновенно и без предупреждения.
+    """
+    from app.models.materials import Materials  # noqa: PLC0415 — circular avoid
+
+    result = await db.execute(select(Materials).where(Materials.id == material_id))
+    material = result.scalar_one_or_none()
+    if material is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Материал не найден")
+
+    material.content_provenance = None
+    await db.commit()
+    await db.refresh(material)
+    logger.info(
+        "tsk-433: с материала %s снята пометка ручной правки (пользователь %s)",
+        material_id,
+        current_user.id,
     )
     return material

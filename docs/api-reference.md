@@ -76,6 +76,15 @@ GET /api/v1/tasks/1?api_key=bot-key-1
 
 ## Эндпойнты задач
 
+> **Кому приходит `solution_rules` (tsk-460).** Правило проверки с верными
+> ответами (`correct_options` у SC/MC, `accepted_answers` у SA) отдаётся только
+> привилегированному вызывающему: сервисный ключ `X-API-Key` либо роль
+> `admin` / `methodist` / `teacher`. Ученику поле приходит как `null` — иначе
+> верный ответ виден во вкладке «Сеть» до отправки своего. Касается
+> `GET /tasks/{task_id}`, `GET /tasks/by-external/{external_uid}` и
+> `GET /tasks/by-course/{course_id}`; примеры ответов ниже показывают
+> привилегированный вид.
+
 ### GET /tasks/by-course/{course_id}
 
 Получить список задач курса с фильтрацией и пагинацией.
@@ -696,23 +705,27 @@ Stateless-проверка одной задачи без сохранения �
 
 | Метод | Путь | Описание |
 |-------|------|----------|
-| GET | `/learning/next-item?student_id=` | Следующий шаг: material \| task \| none \| blocked_dependency \| blocked_limit. |
+| GET | `/learning/next-item?student_id=` | Следующий шаг: material \| task \| none \| blocked_dependency \| blocked_limit. **tsk-1247:** поле `trainer_suggestion` `{slug, title}\|null` — следующий шаг задание, последний ответ на него неверный (`task_results.is_correct = false`) и в узле задания есть активный тренажёр; при `TRAINERS_ENABLED=false` всегда null. Тренажёр (`type=trainer`, уровень `recommended`) следующим шагом не выдаётся; «Да» на развилке — `after_material_id=<id тренажёра>`. |
 | POST | `/learning/materials/{material_id}/complete` | Отметить материал пройденным (body: `student_id`). |
+| POST | `/learning/materials/{material_id}/checkpoint/{checkpoint_id}` | **tsk-998 (П9):** ответ ученика на контрольную точку «Проверь себя» внутри материала. Body `{answer: str}` (1–200 символов, иначе 422): для `kind=single` — id варианта, для `short` — текст (сверка без регистра, «ё»=«е», лишние пробелы и конечная точка не важны). Ответ `{material_id, checkpoint_id, correct, explanation\|null, first_attempt}` — правильный ответ не возвращается. Только ученик по своей сессии (сервисный ключ — 403). Гейты как у `GET /materials/{id}`: зачисление в дерево курса, оплата (403 `payment_overdue`), выключенный материал — 404. 409 `payload.code=checkpoints_disabled` — рубильник `MATERIAL_CHECKPOINTS_ENABLED` выключен (по умолчанию); 404 `payload.code=checkpoint_not_found`. Повтор разрешён; каждое обращение пишет `learning_events` `material_checkpoint` с `payload {material_id, checkpoint_id, correct, answer, first_attempt}`. Прохождение материала, статусы курса, попытки и `task_results` не меняются. |
 | POST | `/learning/tasks/{task_id}/start-or-get-attempt` | Начать или получить текущую попытку по задаче. Гарантия: в ответе `GET /attempts/{id}` поле `attempt.meta.task_ids` (int[]) содержит как минимум этот `task_id`; при пустом/битом `meta` backend восстанавливает его при вызове. |
 | GET | `/learning/tasks/{task_id}/state?student_id=` | Состояние задания: OPEN \| IN_PROGRESS \| PASSED \| FAILED \| BLOCKED_LIMIT. |
 | POST | `/learning/tasks/{task_id}/request-help` | Запрос помощи (body: `student_id`, `message`). |
+| GET | `/learning/tasks/{task_id}/help-request?student_id=` | Состояние лестницы помощи ученика по заданию (tsk-303): заявка, ответы, признаки `can_reopen`, `can_request_individual_review`, `can_rate_review`. **tsk-999:** `can_reflect` — можно оставить рефлексию (правило ниже; при выключенном `HELP_REFLECTION_ENABLED` всегда `false`), `reflection_at` — когда ученик ответил или пропустил. |
+| POST | `/learning/help-requests/{request_id}/rate-review` | Оценка индивидуального разбора (tsk-303), body `{understood: bool}`: `true` закрывает заявку, `false` уводит методисту. Работает как прежде, в том числе при включённой рефлексии. |
+| POST | `/learning/help-requests/{request_id}/reflection` | **tsk-999 (П10):** рефлексия ученика после ответа на заявку. Body `{main: str\|null, unclear: str\|null, understood: bool\|null}`, каждое поле ≤ 500 символов (иначе 422), все необязательны (пустое тело — «Пропустить»). Только владелец заявки (403), заявки `manual_help` и `individual_review` (эндпоинт принимает и заявку по материалу, но экрана состояния такой заявки у ученика в SPW пока нет — форма показывается только на странице задания). Можно, когда в текущем «круге» заявки есть ответ: у `manual_help` — ответ преподавателя (`help_request_replies`) после последнего возврата, у `individual_review` — ссылка на разбор. Один раз за круг: круг начинается с создания заявки или с её возврата; после возврата и нового ответа рефлексию можно оставить снова (поля перезаписываются последним ответом). Для `individual_review` с `understood` при открытой заявке со ссылкой — та же развилка, что у `rate-review` (закрытие / эскалация методисту); для остальных «не понял» только сохраняется. Ответ `{request_id, understood, status, escalated}`. 409 с `payload.code`: `reflection_disabled` (рубильник выключен), `already_reflected`, `already_rated` (разбор уже оценён), `no_teacher_answer`, `wrong_type`. Гейта оплаты нет (как у `rate-review`). |
 | POST | `/learning/tasks/{task_id}/hint-events` | Фиксация открытия подсказки (этап 3.6). Body: `student_id`, `attempt_id`, `hint_type`, `hint_index`, `action`, `source`. Идемпотентно в окне дедупа. |
 | POST | `/teacher/task-limits/override` | Переопределение лимита попыток (body: `student_id`, `task_id`, `max_attempts_override`, `updated_by`). |
 | GET | `/teacher/help-requests?teacher_id=&status=open\|closed\|all&request_type=manual_help\|blocked_limit\|all&sort=priority\|created_at\|due_at&limit=&offset=` | Список заявок на помощь (этап 3.8/3.8.1/3.9). Поля: request_type, auto_created, context, priority, due_at, is_overdue. Фильтр request_type; sort по умолчанию priority. ACL: назначенный teacher, student_teacher_links, teacher_courses или роль methodist. |
-| GET | `/teacher/help-requests/{request_id}?teacher_id=` | Карточка заявки (поля списка + message, closed_at, closed_by, resolution_comment, history, priority, due_at, is_overdue). |
+| GET | `/teacher/help-requests/{request_id}?teacher_id=` | Карточка заявки (поля списка + message, closed_at, closed_by, resolution_comment, history, priority, due_at, is_overdue). **tsk-999:** `reflection_main`, `reflection_unclear`, `reflection_understood`, `reflection_at` — рефлексия ученика после ответа (текст ученика, показывать как текст); `reflection_at` при пустых полях — ученик пропустил. |
 | POST | `/teacher/help-requests/{request_id}/close` | Закрыть заявку (body: `closed_by`, `resolution_comment`, опц. `lock_token`). Идемпотентно. При невалидном lock_token — 409 (этап 3.9). |
 | POST | `/teacher/help-requests/{request_id}/reply` | Ответить студенту (body: `teacher_id`, `message`, `close_after_reply`, `idempotency_key`, опц. `lock_token`). Создаёт сообщение в messages, опционально закрывает заявку. При невалидном lock_token — 409 (этап 3.9). |
 | POST | `/teacher/help-requests/claim-next` | Взять следующий открытый help-request (этап 3.9). Body: `teacher_id`, `request_type` (manual_help\|blocked_limit\|all), `status` (open), `ttl_sec` (30..600), опц. `idempotency_key`, `course_id`. Ответ: `item`, `lock_token`, `lock_expires_at`, `empty`. |
 | POST | `/teacher/help-requests/{request_id}/release` | Освободить блокировку заявки (этап 3.9). Body: `teacher_id`, `lock_token`. 409 при неверном токене. Идемпотентно: уже свободно — 200, `released: false`. |
-| GET | `/teacher/workload?teacher_id=` | Сводка нагрузки преподавателя (этап 3.9): open_help_requests_total, open_blocked_limit_total, open_manual_help_total, pending_manual_reviews_total, overdue_total. |
+| GET | `/teacher/workload?teacher_id=` | Сводка нагрузки преподавателя (этап 3.9): open_help_requests_total, open_blocked_limit_total, open_manual_help_total, open_individual_review_total, pending_manual_reviews_total, overdue_total. **tsk-995 (П6):** `overdue_total = overdue_help + overdue_reviews`; `overdue_help` — открытые заявки с прошедшим `due_at` (`created_at + HELP_SLA_HOURS`, по умолчанию 24 ч), где ход за преподавателем (тот же предикат, что у фильтра `overdue=1` и `is_overdue`); `overdue_reviews` — обязательные работы на проверке старше `REVIEW_SLA_HOURS` (то же множество и ACL, что `/teacher/reviews/pending`). `review_speed` — скорость проверки за 30 дней: `scope` (`teacher` — свои проверки; `school` — у методиста вся школа), `checked`, `median_hours`, `p90_hours`, `within_sla`, `within_sla_rate`, `sla_hours`, `days`; только сдачи ученика (`spw_web`) обязательной очереди, без ручного зачёта, повтора, итогового среза и переоценённых; меньше 10 проверок — `null` в медиане и долях. |
 | POST | `/teacher/reviews/claim-next` | Взять следующий результат на ручную проверку (этап 3.9). Body: `teacher_id`, `ttl_sec`, опц. `course_id`, `user_id`, `idempotency_key`. Ответ: `item`, `lock_token`, `lock_expires_at`, `empty`. |
 | POST | `/teacher/reviews/{result_id}/release` | Освободить блокировку проверки (этап 3.9). Body: `teacher_id`, `lock_token`. 409 при неверном токене. Идемпотентно. |
-| | | В списке/карточке help-requests с этапа 3.9: `priority`, `due_at`, `is_overdue`. Query `sort=priority\|created_at\|due_at`. Close/reply принимают опц. `lock_token`; при невалидном — 409. |
+| | | В списке/карточке help-requests с этапа 3.9: `priority`, `due_at`, `is_overdue`. Query `sort=priority\|created_at\|due_at`. Close/reply принимают опц. `lock_token`; при невалидном — 409. **tsk-995:** `due_at` пишется при создании открытой заявки (`created_at + HELP_SLA_HOURS`), при возврате заявки и переводе в индивидуальный разбор — от этого момента; сразу закрытая заявка автопродления срока не получает. `is_overdue` / `overdue=1`: заявка открыта, срок прошёл и ход за преподавателем (последнее слово за учеником или ответа ещё не было; разбор без ссылки — всегда). |
 
 Ответ `POST /learning/tasks/{task_id}/request-help` с этапа 3.8 может содержать опциональное поле `request_id` (ID заявки в help_requests). С этапа 3.8.1 при `GET /learning/next-item` или `GET /learning/tasks/{task_id}/state` с типом/состоянием `blocked_limit`/`BLOCKED_LIMIT` заявка на помощь создаётся автоматически (request_type=blocked_limit, auto_created=true, context с attempts_used/attempts_limit_effective). Список заявок можно фильтровать по `request_type=manual_help|blocked_limit|all`. С этапа 3.9: claim-next/release для help-requests и reviews, workload, приоритет/SLA в списке. Smoke: [smoke-learning-engine-stage3-8-help-requests.md](smoke-learning-engine-stage3-8-help-requests.md), [smoke-learning-engine-stage3-9-next-modes.md](smoke-learning-engine-stage3-9-next-modes.md).
 
@@ -744,6 +757,20 @@ Stateless-проверка одной задачи без сохранения �
 ```
 
 **Ошибки:** `404` — задание/студент/попытка не найдены; `409` — попытка не принадлежит студенту или не в контексте задания/курса.
+
+### Итоговый срез после курса (tsk-994, П5)
+
+Только диагностика (решение оператора Р4): статус курса, зависимости и выпуск срез не меняет. По умолчанию выключен.
+
+| Метод | Путь | Кто | Описание |
+|-------|------|-----|----------|
+| GET | `/courses/{course_id}/final-check` | методист, админ | Рубильник `{enabled, size}` из `courses.final_check_config`; NULL читается как `{"enabled": false, "size": 10}`. 404 — курса нет. |
+| PUT | `/courses/{course_id}/final-check` | методист, админ | Полная замена рубильника. Тело `{enabled: bool, size: 1…50}`; 422 — размер вне пределов. |
+| GET | `/learning/courses/{course_id}/final-check?student_id=` | ученик (свой), сервис | Состояние для карточки: `status` = `disabled` (карточку не показывать) \| `locked` (курс не завершён) \| `ready` \| `in_progress` \| `finished`; `size`; `run` — прогон, если срез открывали. Ничего не пишет. 403 — чужой `student_id`, `payment_overdue`. |
+| POST | `/learning/courses/{course_id}/final-check/start` | ученик (свой), сервис | Тело `{student_id}`. При первом открытии выбирает `size` заданий из пройденных учеником заданий курса и подкурсов (только с автопроверкой), равномерно по главам, детерминированно; состав сохраняется в `final_check_runs`. Повторный вызов — тот же набор. 409 `final_check_locked` — срез выключен или `compute_course_state != COMPLETED`; 409 `final_check_empty` — нечего выбрать; 403 `payment_overdue` / `course_work_closed` (выпускник). |
+| POST | `/learning/courses/{course_id}/final-check/{task_id}/answer` | ученик (свой), сервис | Тело `{student_id, answer}`. Ответ проверяется автоматикой и пишется в `task_results` с `source_system='final_check'`; статус задания и курса, счёт и лимит попыток не меняются. Один ответ на задание. После последнего — `run.result`: `total`, `correct`, `ratio`, `skill_retained` (≥ 80 % верных), `chapters_with_errors[]` (`course_id`, `course_uid`, `title`, `task_ids`), `scheduled_for_review[]` (ошибки, поставленные в повторение tsk-992, если оно включено на курсе). Ошибки: 404 `final_check_not_started` / `final_check_task_not_in_run`; 409 `final_check_locked` / `final_check_finished` / `final_check_already_answered` / `final_check_unsupported` (задание перестало проверяться автоматически — исключено из среза); 400 — тип ответа не совпадает; 422 `evidence_required` — SA_COM/TBL_COM без комментария; 403 — как у `start`. |
+
+Сдачи среза помечены в истории: `is_final_check` в `GET /me/tasks/{task_id}/history` (номер попытки не увеличивают) и в `GET /me/history` (в фильтр `failed` не попадают); в ленте преподавателя — «проверил в итоговом срезе».
 
 ---
 
@@ -855,6 +882,19 @@ Stateless-проверка одной задачи без сохранения �
 
 ---
 
+## Тренажёры (tsk-1247)
+
+Публичные ручки (без входа: ученик, гость, встройка на чужом сайте). При `TRAINERS_ENABLED=false` (по умолчанию) обе — 404. Подробно: [ai/trainers.md](ai/trainers.md).
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET | `/trainers/{slug}` | `{slug, title, scenario, version}`; заголовки `ETag: "<version>"`, `Cache-Control: public, max-age=300`; `If-None-Match` с тем же ETag → 304. 404 — нет активного тренажёра со slug. Лимит 600 запросов/мин с IP (429). |
+| POST | `/trainers/{slug}/events` | 202 `{accepted}`. Тело `{context: student\|guest\|embed, events: [{type, level?, step?, iter?, ok?, misconception?, ms?, stars?, answer?, parent_domain?}]}`, 1–200 событий; `type` ∈ `trainer_start, trainer_step, trainer_done, checkpoint_answer, embed_view`; `answer` ≤ 64 символов; `parent_domain` — только `embed`; `misconception` — только из `scenario.misconceptions` (иначе 422 `payload.code=unknown_misconception`). `student` — ученик из cookie `session`/Bearer (иначе 401), строки `learning_events` (`event_type` = `type`, payload `{slug, trainer_material_id, context, …}`); `guest` — cookie `guest_session` (иначе 400), строки `guest_attempt` с `task_id = NULL`, `answer_json.kind = trainer_event`, переносятся `attribute-guest`; `embed` — cookie не читаются, пишутся только `embed_view`/`trainer_start`/`trainer_done` в `product_event` (`user_id = NULL`, `properties {slug, context, parent_domain}`), ввод не пишется. Лимиты: 120 запросов/мин с IP и 30/мин на пишущего — ученика, гостевую сессию, у встройки slug+IP (429). |
+
+`POST /attempts/{id}/answers`: у элемента `results[]` поле `trainer_suggestion` `{slug, title}\|null` — ответ неверный (`check_result.is_correct = false`) и в узле задания есть активный тренажёр.
+
+---
+
 ## Эндпойнты материалов
 
 API учебных материалов курса: CRUD, список по курсу, изменение порядка, перемещение, массовое обновление активности, копирование в другой курс, статистика, импорт из Google Sheets.
@@ -865,6 +905,8 @@ API учебных материалов курса: CRUD, список по ку
 
 - **GET** `/materials/search` — поиск материалов по title и external_uid (параметр q обязателен; course_id опционально — по всем курсам или по одному)
 - **GET** `/courses/{course_id}/materials` — список материалов курса (параметр q — поиск по title/external_uid в рамках курса; фильтры: is_active, type; сортировка: order_position, title, created_at; пагинация skip/limit)
+- **tsk-998:** `content` текстового материала может нести `checkpoints: [{id, after_block, question, kind: single|short, options?, answer, explanation?}]` (формат и метка `<div data-cb-checkpoint="id"></div>` — `app/schemas/material_content.py`, `MaterialCheckpoint`). Ученику (`GET /materials/{id}` и список выше) точки отдаются без `answer`/`explanation`, а при выключенном `MATERIAL_CHECKPOINTS_ENABLED` — без `checkpoints`; сервисный ключ и teacher/methodist/admin получают content целиком.
+- **tsk-1247:** тип материала `trainer` — интерактивный тренажёр. `content = {slug, scenario}`, `scenario` — JSON `trainer-scenario/1` (`docs/design/trainers/scenarios/README.md`), проверяется схемой `app/schemas/trainer_scenario.py` при создании/правке/bulk-upsert (битый — 422 / per-item `validation` с путём и причиной); `slug` = `scenario.slug`; slug, занятый тренажёром с другим сценарием, — 409 (в bulk-upsert — per-item `validation`). Уровень обязательности тренажёра всегда пишется `recommended` (вне обхода next-item и счётчиков прогресса). У материала-теории (любой тип, кроме `trainer`) — необязательная развилка `content.checkpoint = {question: "Всё понятно?", trainer_material_id}`. Ученику при `TRAINERS_ENABLED=false` тренажёры не отдаются (`GET /materials/{id}` — 404, список и программа курса — без них), `checkpoint` снят; при `true` `checkpoint` снят, только если его тренажёр не активен или из другого курса. Сервисный ключ и teacher/methodist/admin видят всё.
 - **POST** `/materials` — создание материала
 - **GET** `/materials/{id}` — получение материала
 - **PATCH** `/materials/{id}` — обновление материала (при изменении content передаётся полный объект content для типа)
@@ -874,8 +916,8 @@ API учебных материалов курса: CRUD, список по ку
 - **POST** `/courses/{course_id}/materials/bulk-update` — массовое обновление is_active
 - **POST** `/materials/{material_id}/copy` — копировать материал в другой курс
 - **GET** `/courses/{course_id}/materials/stats` — статистика по материалам курса
-- **POST** `/materials/upload` — загрузить файл для контента материала (multipart; возвращает url для content.sources[0].url или content.url)
-- **GET** `/materials/files/{file_id}` — скачать загруженный файл материала
+- **POST** `/materials/upload` — загрузить файл для контента материала (multipart; возвращает url для content.sources[0].url или content.url). **Требует роль methodist/admin или сервисный ключ** (tsk-516)
+- **GET** `/materials/files/{file_id}` — скачать загруженный файл материала. **Требует авторизации + доступ к курсу** материала, в `content` которого вписан url файла (tsk-516): сервисный ключ и расширенные роли проходят, ученик — только при зачислении и без просроченной оплаты; файл без материала-владельца закрыт
 - **POST** `/materials/import/google-sheets` — импорт материалов из Google Таблицы (многокурсовой; dry_run поддерживается)
 - **POST** `/materials/bulk-upsert` — programmatic bulk upsert by `(course_id, external_uid)`; idempotent; for external pipelines (no Google Sheets). Single DB transaction per request (rollback on write failure); per-row validation errors in response body, not whole-request 422.
 

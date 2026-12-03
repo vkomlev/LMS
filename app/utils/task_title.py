@@ -17,7 +17,10 @@ from typing import Optional
 
 # Снятие HTML-тегов: у ~3000 заданий stem приходит с разметкой
 # (`<html><body>`, `<p>`, `<pre><code>` из sdamgia/wp-импорта).
-_TAG_RE = re.compile(r"<[^>]+>")
+# Только настоящие теги (имя с латинской буквы, комментарии/doctype): шаблоны
+# формата ответа вида `<страна>: <столица>` — часть условия, а не разметка
+# (tsk-1306: прежний `<[^>]+>` выдавал методисту и модели «формата ` : `»).
+HTML_TAG_RE = re.compile(r"</?[a-zA-Z!][^>]*>")
 # Схлопывание любых пробельных последовательностей (включая переносы строк и
 # неразрывный пробел \xa0 из &nbsp;) в один пробел.
 _WS_RE = re.compile(r"\s+")
@@ -42,9 +45,22 @@ def _clean_stem(stem: Optional[str]) -> str:
     """
     if not stem:
         return ""
-    no_tags = _TAG_RE.sub(" ", stem)
+    no_tags = HTML_TAG_RE.sub(" ", stem)
     unescaped = html.unescape(no_tags)
     return _WS_RE.sub(" ", unescaped).strip()
+
+
+def clean_stem_text(stem: Optional[str]) -> str:
+    """Очистить stem до однострочного текста — публичная обёртка над `_clean_stem`.
+
+    Нужна потребителям вне модуля, которым не подходит готовая подпись из
+    `humanize_task_title`: например, `syllabus-states` отдаёт клиенту кусок
+    очищенного условия, а собственную подпись клиент строит сам (tsk-684).
+
+    :param stem: `task_content->>'stem'` или None.
+    :returns: текст без тегов и HTML-сущностей, пробелы схлопнуты; «» если пусто.
+    """
+    return _clean_stem(stem)
 
 
 def humanize_task_title(

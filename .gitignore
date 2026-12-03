@@ -10,6 +10,7 @@ app/tests/*
 uploads/*
 # Документация: игнорируем все файлы в docs, кроме указанных
 docs/*
+!docs/NORTH_STAR.md
 !docs/API_TEACHERS_MANAGEMENT.md
 !docs/API_STUDENTS_MANAGEMENT.md
 !docs/API_TEACHER_COURSES.md
@@ -23,6 +24,7 @@ docs/*
 !docs/assignments-and-results-api.md
 !docs/frontend-contract-sa-com.md
 !docs/learning-engine-next-item.md
+!docs/curator-charter.md
 !docs/roles-and-api-contract.md
 !docs/API_STUDENTS_QUICK_REFERENCE.md
 !docs/openapi.json
@@ -44,6 +46,12 @@ docs/*
 !docs/briefs/**
 !docs/qa-poligon/
 !docs/qa-poligon/**
+!docs/curriculum/
+!docs/curriculum/**
+!docs/research/
+!docs/research/**
+!docs/design/
+!docs/design/**
 .cursor/*
 !.cursor/rules/
 
@@ -51,6 +59,7 @@ docs/*
 secrets/*
 !secrets/.gitkeep
 .mcp.json
+.kimi-code/mcp.json
 # Игнорируем все JSON файлы с credentials (но не конфигурационные)
 *.credentials.json
 *service-account*.json
@@ -75,3 +84,12 @@ reviews/tsk350-dedup/tasks_dump.json
 # tsk-392: то же для партии ОГЭ. Архивы каталогов ОГЭ-11/12 крупные (DEMO-12.rar — 33 МБ,
 # и он один на десятки заданий), суммарно ~1 ГБ.
 reviews/tsk392-oge/files/
+
+# tsk-384: сгенерированные SVG/PNG схем шахматных фигур — детерминированно
+# восстанавливаются scripts/tsk384_build_visuals.py, источник истины по
+# опубликованным файлам — CAS/прод-S3 (sha256 в reviews/2026-08-03-tsk384-*.md).
+reviews/tsk384-chess-visuals/
+
+# Снапшот локального Redis: `redis-server`, запущенный из корня проекта
+# (стенд для прогона), кладёт `dump.rdb` рядом с кодом. В репозиторий не нужен.
+dump.rdb

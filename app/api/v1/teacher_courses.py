@@ -2,9 +2,11 @@
 
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Path, Body
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db
+from app.auth.current_user import CurrentUser
+from app.api.deps import require_role, get_async_db, get_db
 from app.schemas.users import UserRead
 from app.schemas.courses import CourseRead
 from app.schemas.teacher_courses import TeacherCourseCreate, TeacherCourseRead
@@ -16,6 +18,16 @@ router = APIRouter(tags=["teacher_courses"])
 service = TeacherCoursesService()
 
 
+# tsk-433 Волна 3: чтение связей людей открыто кабинету методиста.
+# Персональные данные, поэтому только методист и админ; `is_service` в
+# require_role пропускает ТГ-ботов, которые ходят с ключом в адресе.
+_PEOPLE_READ_GATE = require_role("methodist", "admin")
+
+# tsk-433 Волна 3.2: закрепление преподавателя за курсом из кабинета.
+# Триггер БД `check_course_has_no_parents` разрешает привязку только к курсу
+# верхнего уровня — обработчик переводит его отказ в 409 (см. ниже).
+_PEOPLE_WRITE_GATE = require_role("methodist", "admin")
+
 @router.get(
     "/courses/{course_id}/teachers",
     response_model=Page[UserRead],  # type: ignore[name-defined]
@@ -26,8 +38,7 @@ service = TeacherCoursesService()
         "**Особенности:**\n"
         "- Поддерживает пагинацию через параметры `skip` и `limit`\n"
         "- Поддерживает сортировку по `linked_at`, `email`, `full_name`\n"
-        "- ⚠️ ВАЖНО: При привязке преподавателя к родительскому курсу, "
-        "триггер БД автоматически привяжет всех детей курса\n\n"
+        "- Привязка возможна только к курсу ВЕРХНЕГО УРОВНЯ: триггер БД `check_course_has_no_parents` отклоняет курс с родителем. Доступ к вложенным главам преподаватель получает рекурсивно по дереву — отдельной связи на каждую главу нет и не создаётся\n"
         "**Использование:**\n"
         "Полезно для отображения списка преподавателей курса в интерфейсе управления курсами."
     ),
@@ -65,7 +76,8 @@ async def list_course_teachers(
     limit: int = Query(50, ge=1, le=200, description="Максимальное количество записей на странице", examples=[50, 100]),
     sort_by: str = Query("linked_at", description="Поле для сортировки", examples=["linked_at", "email", "full_name"]),
     order: str = Query("desc", description="Направление сортировки (asc или desc)", examples=["asc", "desc"]),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_PEOPLE_READ_GATE),
 ) -> Page[UserRead]:
     """
     Вернуть всех преподавателей, привязанных к курсу, с пагинацией и сортировкой.
@@ -100,91 +112,15 @@ async def list_course_teachers(
     return build_page(items, total, limit, skip)
 
 
-@router.get(
-    "/users/{teacher_id}/courses",
-    response_model=Page[CourseRead],  # type: ignore[name-defined]
-    summary="Список курсов преподавателя",
-    description=(
-        "Получить список всех курсов, привязанных к указанному преподавателю, "
-        "с пагинацией и сортировкой.\n\n"
-        "**Особенности:**\n"
-        "- Поддерживает пагинацию через параметры `skip` и `limit`\n"
-        "- Поддерживает сортировку по `linked_at`, `title`, `created_at`\n"
-        "- ⚠️ ВАЖНО: При привязке преподавателя к родительскому курсу, "
-        "триггер БД автоматически привяжет всех детей курса\n\n"
-        "**Использование:**\n"
-        "Полезно для отображения списка курсов преподавателя в интерфейсе управления преподавателями."
-    ),
-    responses={
-        200: {
-            "description": "Список курсов успешно получен",
-            "content": {
-                "application/json": {
-                    "example": {
-                        "items": [
-                            {
-                                "id": 1,
-                                "title": "Основы Python",
-                                "access_level": "auto_check",
-                                "description": "Введение в Python",
-                                "parent_course_ids": [],
-                                "created_at": "2025-02-06T11:42:52.674613Z",
-                                "is_required": False,
-                                "course_uid": "COURSE-PY-01"
-                            }
-                        ],
-                        "meta": {
-                            "total": 1,
-                            "limit": 50,
-                            "offset": 0
-                        }
-                    }
-                }
-            }
-        },
-        403: {"description": "Invalid or missing API Key"},
-        404: {"description": "Преподаватель с указанным ID не найден"},
-    },
-)
-async def list_teacher_courses(
-    teacher_id: int = Path(..., description="ID преподавателя", examples=[16, 17]),
-    skip: int = Query(0, ge=0, description="Количество записей для пропуска (пагинация)", examples=[0, 50, 100]),
-    limit: int = Query(50, ge=1, le=200, description="Максимальное количество записей на странице", examples=[50, 100]),
-    sort_by: str = Query("linked_at", description="Поле для сортировки", examples=["linked_at", "title", "created_at"]),
-    order: str = Query("desc", description="Направление сортировки (asc или desc)", examples=["asc", "desc"]),
-    db: AsyncSession = Depends(get_db),
-) -> Page[CourseRead]:
-    """
-    Вернуть все курсы, привязанные к преподавателю, с пагинацией и сортировкой.
-    
-    **Параметры пути:**
-    - `teacher_id` (int, обязательный): ID преподавателя
-    
-    **Query параметры:**
-    - `skip` (int, опционально, по умолчанию 0): Количество записей для пропуска
-    - `limit` (int, опционально, по умолчанию 50): Максимальное количество записей на странице
-    - `sort_by` (str, опционально, по умолчанию "linked_at"): Поле для сортировки
-      - `linked_at` - по дате привязки (по умолчанию)
-      - `title` - по названию курса
-      - `created_at` - по дате создания курса
-    - `order` (str, опционально, по умолчанию "desc"): Направление сортировки (`asc` или `desc`)
-    
-    **Ответ:**
-    Возвращает объект `Page[CourseRead]` с полями:
-    - `items`: массив объектов `CourseRead` с информацией о курсах
-    - `meta`: метаданные пагинации (total, limit, offset)
-    
-    Если у преподавателя нет привязанных курсов, возвращается пустой массив в `items`.
-    
-    **Коды ответов:**
-    - `200` - Список получен успешно (может быть пустым)
-    - `403` - Неверный или отсутствующий API ключ
-    - `404` - Преподаватель не найден
-    """
-    items, total = await service.list_courses(
-        db, teacher_id, skip=skip, limit=limit, sort_by=sort_by, order=order
-    )
-    return build_page(items, total, limit, skip)
+# tsk-486: здесь был GET /users/{teacher_id}/courses (`list_teacher_courses`,
+# ответ `Page[CourseRead]`). Обработчик НИКОГДА не выполнялся: тот же путь
+# объявлен в `user_courses_extra`, который подключается раньше, а FastAPI
+# матчит по порядку регистрации. В openapi.json при этом висела форма ответа,
+# которую никто не мог получить: потребитель, написанный по схеме, сломался бы
+# на первом вызове. Возможности покрыты живым обработчиком через `?role=teacher`.
+#
+# Осторожно на будущее: живой обработчик НЕ принимает skip/limit/sort_by/order.
+# TG_LMS их шлёт, и они молча игнорируются — так было и до удаления.
 
 
 @router.post(
@@ -194,7 +130,7 @@ async def list_teacher_courses(
     description=(
         "Привязать преподавателя к курсу.\n\n"
         "**Особенности:**\n"
-        "- ⚠️ ВАЖНО: Триггер БД автоматически привяжет всех детей курса к преподавателю\n"
+        "- Привязка возможна только к курсу ВЕРХНЕГО УРОВНЯ: триггер БД `check_course_has_no_parents` отклоняет курс с родителем. Доступ к вложенным главам преподаватель получает рекурсивно по дереву — отдельной связи на каждую главу нет и не создаётся\n"
         "- Если связь уже существует, операция выполняется без ошибки (idempotent)\n"
         "- Оба объекта должны существовать в системе\n\n"
         "**Использование:**\n"
@@ -212,13 +148,21 @@ async def list_teacher_courses(
                 }
             }
         },
+        409: {
+            "description": (
+                "Курс вложен в другой (закреплять можно только за корневым) "
+                "ЛИБО курс выведен из работы (`courses.is_active = false`, "
+                "tsk-886) и связи ещё нет."
+            )
+        },
         403: {"description": "Invalid or missing API Key"},
     },
 )
 async def add_teacher_course_link(
     course_id: int = Path(..., description="ID курса", examples=[1, 2, 3]),
     teacher_id: int = Path(..., description="ID преподавателя", examples=[16, 17]),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_PEOPLE_WRITE_GATE),
 ) -> None:
     """
     Привязать преподавателя к курсу.
@@ -237,13 +181,34 @@ async def add_teacher_course_link(
     
     **Примечания:**
     - Операция идемпотентна: повторный вызов с теми же параметрами не вызовет ошибку
-    - ⚠️ ВАЖНО: Триггер БД автоматически привяжет всех детей курса к преподавателю
+    - Привязать можно только к курсу ВЕРХНЕГО УРОВНЯ: триггер
+      `check_course_has_no_parents` запрещает связь с вложенным курсом (409).
+      Доступ к главам внутри преподаватель получает по дереву, отдельная связь
+      на каждую главу не нужна.
     - После создания связи преподаватель появится в списке преподавателей курса
+
+    .. note::
+       До tsk-433 здесь было написано «триггер БД автоматически привяжет всех
+       детей курса». Это неверно: ни одна функция БД не пишет в
+       ``teacher_courses`` (проверено на проде запросом по ``pg_proc``).
+       Единственный триггер на таблице — запрет привязки к вложенному курсу.
     """
     try:
         await service.add_link(db, teacher_id, course_id)
     except DomainError as e:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(e))
+    except SQLAlchemyError as exc:
+        if "has parents" in str(exc).lower():
+            await db.rollback()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail=(
+                    "Закрепить преподавателя можно только за курсом верхнего "
+                    "уровня. Выбранный курс вложен в другой — закрепите за тем, "
+                    "внутри которого он лежит."
+                ),
+            ) from exc
+        raise
 
 
 @router.delete(
@@ -253,7 +218,7 @@ async def add_teacher_course_link(
     description=(
         "Отвязать преподавателя от курса.\n\n"
         "**Особенности:**\n"
-        "- ⚠️ ВАЖНО: Триггер БД автоматически отвяжет всех детей курса от преподавателя\n"
+        "- Отвязка снимает связь только с этим курсом. Каскада на вложенные главы нет: отдельных связей на них не существует\n"
         "- Операция идемпотентна: если связи не было, возвращается 204 без ошибки\n\n"
         "**Использование:**\n"
         "Используется для отвязки преподавателя от курса из интерфейса управления курсами или преподавателями."
@@ -268,7 +233,8 @@ async def add_teacher_course_link(
 async def remove_teacher_course_link(
     course_id: int = Path(..., description="ID курса", examples=[1, 2, 3]),
     teacher_id: int = Path(..., description="ID преподавателя", examples=[16, 17]),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_PEOPLE_WRITE_GATE),
 ) -> None:
     """
     Отвязать преподавателя от курса.
@@ -286,7 +252,7 @@ async def remove_teacher_course_link(
     
     **Примечания:**
     - Операция идемпотентна: если связи не было, ошибки не будет
-    - ⚠️ ВАЖНО: Триггер БД автоматически отвяжет всех детей курса от преподавателя
+    - Отвязка снимает связь только с этим курсом. Каскада на вложенные главы нет: отдельных связей на них не существует
     - После удаления связи преподаватель исчезнет из списка преподавателей курса
     """
     await service.remove_link(db, teacher_id, course_id)
@@ -305,8 +271,7 @@ async def remove_teacher_course_link(
         "- Поддерживает фильтрацию по `teacher_id` и/или `course_id`\n"
         "- Поддерживает пагинацию через параметры `skip` и `limit`\n"
         "- Поддерживает сортировку по `linked_at`, `teacher_id`, `course_id`\n"
-        "- ⚠️ ВАЖНО: При привязке преподавателя к родительскому курсу, "
-        "триггер БД автоматически привяжет всех детей курса\n\n"
+        "- Привязка возможна только к курсу ВЕРХНЕГО УРОВНЯ: триггер БД `check_course_has_no_parents` отклоняет курс с родителем. Доступ к вложенным главам преподаватель получает рекурсивно по дереву — отдельной связи на каждую главу нет и не создаётся\n"
         "**Использование:**\n"
         "Полезно для получения всех связей с возможностью фильтрации и сортировки."
     ),
@@ -399,7 +364,7 @@ async def list_all_teacher_courses(
     description=(
         "Создать связь между преподавателем и курсом.\n\n"
         "**Особенности:**\n"
-        "- ⚠️ ВАЖНО: Триггер БД автоматически привяжет всех детей курса к преподавателю\n"
+        "- Привязка возможна только к курсу ВЕРХНЕГО УРОВНЯ: триггер БД `check_course_has_no_parents` отклоняет курс с родителем. Доступ к вложенным главам преподаватель получает рекурсивно по дереву — отдельной связи на каждую главу нет и не создаётся\n"
         "- Если связь уже существует, возвращается существующая связь (idempotent)\n"
         "- Оба объекта должны существовать в системе\n\n"
         "**Использование:**\n"
@@ -425,6 +390,13 @@ async def list_all_teacher_courses(
                     "example": {"detail": "Преподаватель с ID 16 не найден"}
                 }
             }
+        },
+        409: {
+            "description": (
+                "Курс вложен в другой (закреплять можно только за корневым) "
+                "ЛИБО курс выведен из работы (`courses.is_active = false`, "
+                "tsk-886) и связи ещё нет."
+            )
         },
         403: {"description": "Invalid or missing API Key"},
     },
@@ -457,7 +429,7 @@ async def create_teacher_course_link(
     
     **Примечания:**
     - Операция идемпотентна: если связь уже существует, возвращается существующая
-    - ⚠️ ВАЖНО: Триггер БД автоматически привяжет всех детей курса к преподавателю
+    - Привязка возможна только к курсу ВЕРХНЕГО УРОВНЯ: триггер БД `check_course_has_no_parents` отклоняет курс с родителем. Доступ к вложенным главам преподаватель получает рекурсивно по дереву — отдельной связи на каждую главу нет и не создаётся
     """
     try:
         # Создаем связь
@@ -487,7 +459,7 @@ async def create_teacher_course_link(
     description=(
         "Удалить связь между преподавателем и курсом.\n\n"
         "**Особенности:**\n"
-        "- ⚠️ ВАЖНО: Триггер БД автоматически отвяжет всех детей курса от преподавателя\n"
+        "- Отвязка снимает связь только с этим курсом. Каскада на вложенные главы нет: отдельных связей на них не существует\n"
         "- Операция идемпотентна: если связи не было, возвращается 204 без ошибки\n\n"
         "**Использование:**\n"
         "Используется для удаления связи преподавателя с курсом через RESTful API."
@@ -520,6 +492,6 @@ async def delete_teacher_course_link(
     
     **Примечания:**
     - Операция идемпотентна: если связи не было, ошибки не будет
-    - ⚠️ ВАЖНО: Триггер БД автоматически отвяжет всех детей курса от преподавателя
+    - Отвязка снимает связь только с этим курсом. Каскада на вложенные главы нет: отдельных связей на них не существует
     """
     await service.remove_link(db, teacher_id, course_id)

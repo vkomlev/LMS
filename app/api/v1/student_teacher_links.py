@@ -5,9 +5,12 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_bare_db, get_current_user, get_db
+from pydantic import Field
+
+from app.api.deps import get_async_db, get_bare_db, get_current_user, get_db, require_role
 from app.auth.current_user import CurrentUser
 from app.schemas.users import UserRead
+from app.services import alumni_enrollment_guard
 from app.services.student_teacher_links_service import (
     StudentTeacherLinksService,
 )
@@ -17,6 +20,16 @@ service = StudentTeacherLinksService()
 
 
 # ---------- Студент → его преподаватели ----------
+
+# tsk-433 Волна 3: чтение связей людей открыто кабинету методиста.
+# Персональные данные, поэтому только методист и админ; `is_service` в
+# require_role пропускает ТГ-ботов, которые ходят с ключом в адресе.
+_PEOPLE_READ_GATE = require_role("methodist", "admin")
+
+# tsk-433 Волна 3.2: привязка ученика к преподавателю доступна кабинету.
+# Роли те же, что на чтении: кто видит людей, тот и распределяет. Отдельная
+# константа — чтобы запись можно было сузить, не трогая чтение.
+_PEOPLE_WRITE_GATE = require_role("methodist", "admin")
 
 @router.get(
     "/users/{student_id}/teachers",
@@ -50,7 +63,8 @@ service = StudentTeacherLinksService()
 )
 async def list_student_teachers(
     student_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_PEOPLE_READ_GATE),
 ) -> List[UserRead]:
     """
     Вернуть всех преподавателей, привязанных к студенту.
@@ -101,7 +115,8 @@ async def list_student_teachers(
 async def add_student_teacher_link(
     student_id: int,
     teacher_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_PEOPLE_WRITE_GATE),
 ) -> None:
     """
     Привязать преподавателя к студенту.
@@ -151,7 +166,8 @@ async def add_student_teacher_link(
 async def remove_student_teacher_link(
     student_id: int,
     teacher_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_PEOPLE_WRITE_GATE),
 ) -> None:
     """
     Удалить связь между студентом и преподавателем.
@@ -176,9 +192,24 @@ async def remove_student_teacher_link(
 
 # ---------- Преподаватель → его студенты ----------
 
+
+class TeacherStudentRead(UserRead):
+    """Ученик в ростере преподавателя — с признаком тарифа (tsk-917 п.5).
+
+    Отдельная схема, а не поле в общем `UserRead`: тариф вычисляется join'ом
+    к `student_subscription`, и считать его на КАЖДОЙ выдаче пользователя
+    (auth, профиль и т.п.) было бы лишним запросом там, где он не нужен.
+    """
+
+    is_alumni: bool = Field(
+        default=False,
+        description="Действующий тариф ученика — «Выпускник» (см. alumni_enrollment_guard)",
+    )
+
+
 @router.get(
     "/users/{teacher_id}/students",
-    response_model=List[UserRead],
+    response_model=List[TeacherStudentRead],
     summary="Список студентов преподавателя",
     description=(
         "Получить список всех студентов, привязанных к указанному преподавателю.\n\n"
@@ -210,7 +241,7 @@ async def list_teacher_students(
     teacher_id: int,
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_bare_db),
-) -> List[UserRead]:
+) -> List[TeacherStudentRead]:
     """
     Вернуть всех студентов, привязанных к преподавателю.
 
@@ -219,10 +250,30 @@ async def list_teacher_students(
     Сервисный токен (TG-бот) по-прежнему проходит (bypass). Остальные эндпоинты
     этого роутера (link CRUD) остаются service/admin.
 
+    tsk-433 Волна 3.1: сверх этого пускаем методиста и админа — им нужен ростер
+    ЛЮБОГО преподавателя в карточке человека. Проверка роли делается здесь, а не
+    через `require_role`, потому что identity-ветка («свой ростер») обязана
+    остаться: иначе преподаватель, у которого нет роли методиста, потерял бы
+    доступ к собственным ученикам, а с ролью — получил бы чужие.
+
     **Ответ:** массив `UserRead` (может быть пустым).
     - `200` - Список получен успешно
-    - `403` - Чужой teacher_id или нет аутентификации
+    - `403` - Чужой teacher_id без роли методиста/админа, или нет аутентификации
     """
     if not current_user.is_service and current_user.id != teacher_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied")
-    return await service.list_students(db, teacher_id)
+        # Ленивый импорт — тот же приём, что в require_role: roles_service
+        # тянет модели, а этот роутер грузится рано.
+        from app.services import roles_service  # noqa: PLC0415
+
+        roles = set(await roles_service.get_user_role_names(db, current_user.id))
+        if roles.isdisjoint({"methodist", "admin"}):
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied")
+    students = await service.list_students(db, teacher_id)
+    alumni_ids = await alumni_enrollment_guard.load_alumni_ids(db, (s.id for s in students))
+    return [
+        TeacherStudentRead(
+            **UserRead.model_validate(s).model_dump(),
+            is_alumni=s.id in alumni_ids,
+        )
+        for s in students
+    ]

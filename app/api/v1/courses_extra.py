@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import logging
 from typing import List, Optional, Dict, Any
+
+from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from fastapi import APIRouter, Depends, Body, status, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_bare_db, get_current_user
+from app.api.deps import get_db, get_async_db, get_bare_db, get_current_user, require_role
 from app.auth.current_user import CurrentUser
 from app.schemas.courses import (
+    AccessLevel,
     CourseRead,
     CourseWithOrderNumber,
     CourseReadWithChildren,
@@ -18,6 +22,12 @@ from app.schemas.courses import (
     GoogleSheetsImportError,
 )
 from app.schemas.course_parents import CourseParentOrderUpdate
+from app.schemas.retrieval import CourseRetrievalConfig
+from app.schemas.final_check import CourseFinalCheckConfig
+from app.schemas.course_sampling import (
+    CourseSamplingSettingsRequest,
+    CourseSamplingSettingsResponse,
+)
 from app.schemas.user_courses import CourseUsersResponse, UserCourseWithUser
 from app.services.courses_service import CoursesService
 from app.services.user_courses_service import UserCoursesService
@@ -31,6 +41,23 @@ router = APIRouter(tags=["courses"])
 
 courses_service = CoursesService()
 user_courses_service = UserCoursesService()
+
+# tsk-433: гейт чтения графа курсов из веб-кабинета методиста.
+# До этого навигация по дереву висела на legacy `get_db` (APIKeyQuery — только
+# `?api_key=` в query), то есть была доступна ТГ-ботам и недоступна браузеру по
+# cookie-сессии. Тот же переход, что в tsk-298 Фазе 3 для teacher-эндпоинтов:
+# `is_service` в require_role проходит без проверки роли, поэтому боты не ломаются.
+_COURSE_TREE_GATE = require_role("teacher", "methodist", "admin")
+
+# tsk-433 Волна 2.3: изменение СТРУКТУРЫ курса (порядок подкурсов, привязка
+# родителей) — только методист и админ: преподавателю дерево курсов доступно
+# на чтение, но не на перестройку.
+_STRUCTURE_GATE = require_role("methodist", "admin")
+
+# tsk-433, аудит 2026-07-30: состав курса (кто на нём учится) — персональные
+# данные, поэтому гейт тот же, что у списков людей в Волне 3.1, а не более
+# широкий `_COURSE_TREE_GATE`. Преподаватель сюда не входит намеренно.
+_PEOPLE_READ_GATE = require_role("methodist", "admin")
 
 
 @router.get(
@@ -64,7 +91,8 @@ async def search_courses_endpoint(
     q: str = Query(..., min_length=2, description="Поисковый запрос (поиск по title и course_uid)"),
     limit: int = Query(20, ge=1, le=200, description="Максимум результатов"),
     offset: int = Query(0, ge=0, description="Смещение"),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_COURSE_TREE_GATE),
 ) -> List[CourseRead]:
     """
     Поиск курсов по названию (title) или коду (course_uid).
@@ -139,6 +167,10 @@ async def get_course_by_code_endpoint(
     студенческой cookie для резолва листового uid → id; раньше он висел на `get_db`
     (требует legacy api-key) и отдавал 403 ученику — отсюда «Курс не найден».
 
+    Намеренно без `assert_course_access` (нет привязки к зачислению) — решение
+    переподтверждено оператором и зафиксировано в ADR-0004
+    (docs/ai/adr/0004-courses-by-code-public-resolver.md, tsk-461).
+
     Статусы:
     - 200 — если курс найден;
     - 401 — если запрос не аутентифицирован;
@@ -198,12 +230,21 @@ async def get_course_by_code_endpoint(
         404: {
             "description": "Курс не найден",
         },
-        403: {"description": "Invalid or missing API Key"},
+        403: {"description": "Недостаточно прав: нужна роль teacher/methodist/admin"},
     },
 )
 async def get_course_children_endpoint(
     course_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_COURSE_TREE_GATE),
+    hide_transparent: bool = Query(
+        False,
+        description=(
+            "tsk-1198: не отдавать подкурсы, прозрачные для этого курса "
+            "(их задания — в `GET /tasks/by-course/{id}?with_transparent=true`). "
+            "Для экранов ученика; редактор иерархии зовёт без флага."
+        ),
+    ),
 ) -> List[CourseWithOrderNumber]:
     """
     Получить прямых детей курса (потомки первого уровня).
@@ -211,7 +252,9 @@ async def get_course_children_endpoint(
     Возвращает список курсов, у которых указанный course_id является родителем.
     Каждый курс включает порядковый номер (order_number) внутри родительского курса.
     """
-    children_with_order = await courses_service.get_children(db, course_id)
+    children_with_order = await courses_service.get_children(
+        db, course_id, hide_transparent=hide_transparent
+    )
     result = []
     for course, order_number in children_with_order:
         course_data = CourseRead.model_validate(course).model_dump()
@@ -231,12 +274,18 @@ async def get_course_children_endpoint(
         404: {
             "description": "Курс не найден",
         },
-        403: {"description": "Invalid or missing API Key"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Недостаточно прав: нужна роль teacher/methodist/admin"},
     },
 )
 async def get_course_tree_endpoint(
     course_id: int,
-    db: AsyncSession = Depends(get_db),
+    # tsk-463: эндпоинт был на legacy `get_db` намеренно, пока отдавал 500 при
+    # любом гейте (репозиторий писал в `child_courses` вместо `children` схемы,
+    # плюс `MissingGreenlet` от relationship back_populates). После починки
+    # переведён на тот же гейт, что у соседних roots/children/{id} (tsk-433).
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_COURSE_TREE_GATE),
 ) -> CourseTreeRead:
     """
     Получить дерево курса с детьми всех уровней (рекурсивная структура).
@@ -261,17 +310,53 @@ async def get_course_tree_endpoint(
         200: {
             "description": "Список корневых курсов (без родителя)",
         },
-        403: {"description": "Invalid or missing API Key"},
+        403: {"description": "Недостаточно прав: нужна роль teacher/methodist/admin"},
     },
 )
 async def get_root_courses_endpoint(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_COURSE_TREE_GATE),
 ) -> List[CourseRead]:
     """
     Получить корневые курсы (курсы без родителей).
     """
     root_courses = await courses_service.get_root_courses(db)
     return [CourseRead.model_validate(course) for course in root_courses]
+
+
+# ВНИМАНИЕ: объявлен ПОСЛЕ `/courses/roots` намеренно — FastAPI матчит маршруты
+# по порядку объявления, и `{course_id}` выше по файлу перехватил бы «roots».
+@router.get(
+    "/courses/{course_id}",
+    response_model=CourseRead,
+    summary="Карточка курса по id (tsk-433: cookie auth + роль)",
+    responses={
+        200: {"description": "Курс найден"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Недостаточно прав: нужна роль teacher/methodist/admin"},
+        404: {"description": "Курс не найден"},
+    },
+)
+async def get_course_by_id_endpoint(
+    course_id: int,
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_COURSE_TREE_GATE),
+) -> CourseRead:
+    """Вернуть карточку курса по id для веб-кабинета.
+
+    Перекрывает генерик-CRUD `GET /courses/{item_id}` (тот висит на legacy
+    `APIKeyQuery` и из браузера недоступен): `courses_extra` подключается в
+    `main.py` ДО CRUD-роутера, FastAPI берёт первое совпадение. Тот же приём,
+    что у `materials_extra.get_material_by_id` (Y-5.1).
+    """
+    course = await courses_service.get_by_id(db, course_id)
+    if course is None:
+        raise DomainError(
+            detail="Курс не найден",
+            status_code=404,
+            payload={"course_id": course_id},
+        )
+    return CourseRead.model_validate(course)
 
 
 @router.patch(
@@ -401,7 +486,8 @@ async def update_course_parent_order_endpoint(
             },
         ],
     ),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
 ) -> CourseRead:
     """
     Изменить порядковый номер подкурса у конкретного родительского курса.
@@ -598,7 +684,19 @@ async def get_course_users_endpoint(
     course_id: int,
     limit: int = Query(100, ge=1, le=1000, description="Максимум результатов на странице"),
     offset: int = Query(0, ge=0, description="Смещение"),
-    db: AsyncSession = Depends(get_db),
+    # tsk-433, аудит 2026-07-30: потребитель появился — блок «кто учится» на
+    # карточке курса. В Волне 1 путь намеренно оставался на legacy-гейте: он
+    # отдаёт персональные данные (email/ФИО/tg_id каждого зачисленного), и
+    # роль-гейт без `teacher_course_acl` открыл бы состав любого курса любому
+    # преподавателю.
+    #
+    # Взят гейт УЖЕ, чем предполагалось тогда: не «methodist/admin + course-ACL
+    # для teacher», а только methodist/admin — то же решение, что по людям в
+    # Волне 3.1. Преподавателю состав чужого курса не нужен: свой ростер он
+    # берёт через `/users/{teacher_id}/students`, а course-ACL пришлось бы
+    # заводить и поддерживать ради роли, которой этот экран не адресован.
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_PEOPLE_READ_GATE),
 ) -> CourseUsersResponse:
     """
     Получить список студентов (пользователей), привязанных к курсу.
@@ -987,3 +1085,465 @@ async def import_courses_from_google_sheets(
         errors=errors,
         total_rows=len(rows) - 1,  # Без заголовка
     )
+
+
+# ---------------------------------------------------------------------------
+# tsk-433 Волна 2.3: структура курса (иерархия) из кабинета методиста
+# ---------------------------------------------------------------------------
+
+
+class CourseStructurePatch(BaseModel):
+    """Изменение места курса в графе.
+
+    Умышленно уже, чем `CourseUpdate`: здесь меняется только структура, не
+    содержание карточки. Правка названия и описания курса — отдельная история.
+
+    Семантика та же, что у общего CRUD (её использует ТГ-бот):
+      - `replace_parents=True` — заменить все связи перечисленными;
+      - `replace_parents=False` (по умолчанию) — добавить к существующим;
+      - `parent_course_ids=[]` при `replace_parents=True` — курс становится
+        корневым.
+    """
+
+    parent_course_ids: List[int] = Field(
+        default_factory=list,
+        description="Родительские курсы. Пустой список + replace_parents=true → курс корневой.",
+    )
+    replace_parents: bool = Field(
+        default=False,
+        description="true — заменить все связи, false — добавить к существующим.",
+    )
+
+
+@router.patch(
+    "/courses/{course_id}/structure",
+    response_model=CourseRead,
+    summary="Изменить место курса в графе (tsk-433: cookie auth + роль)",
+    responses={
+        200: {"description": "Структура обновлена"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет менять структуру курсов"},
+        404: {"description": "Курс не найден"},
+        409: {"description": "Такая связь создала бы цикл в иерархии"},
+    },
+)
+async def patch_course_structure(
+    course_id: int,
+    payload: CourseStructurePatch = Body(...),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
+) -> Any:
+    """Привязать курс к родителю, добавить ещё одного или сделать корневым.
+
+    Зачем отдельный путь, а не generic `PATCH /courses/{id}`: тот сидит на
+    legacy `get_db` (`?api_key=` в query) и браузеру недоступен. Отдельный
+    адрес выбран вместо перекрытия общего CRUD намеренно — у общего PATCH
+    более широкий контракт (название, описание, доступ), и подменять его
+    узкой схемой значило бы молча урезать возможности существующих клиентов.
+
+    Циклы в графе ловит триггер БД `trg_check_course_hierarchy_cycle` —
+    проверка здесь не дублируется (см. `courses_service.py`), ошибка триггера
+    поднимается как 409.
+
+    **Прогресс учеников при переносе не пересчитывается** (решение оператора
+    2026-07-30): он привязан к конкретным материалам и заданиям, а те
+    переезжают вместе с узлом. Меняются только агрегаты «пройдено X из Y»,
+    которые и так считаются обходом графа на лету.
+    """
+    logger = logging.getLogger("api.courses_extra")
+    service = CoursesService()
+    course = await service.get_by_id(db, course_id)
+    if course is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Курс не найден")
+    try:
+        # Тот же путь, которым идёт generic CRUD и ТГ-бот: сервис сам разбирает
+        # parent_course_ids/replace_parents и зовёт repo.set_parent_courses.
+        updated = await service.update(
+            db,
+            course,
+            {
+                "parent_course_ids": payload.parent_course_ids,
+                "replace_parents": payload.replace_parents,
+            },
+        )
+    except DomainError as e:
+        msg = str(e)
+        if "цикл" in msg.lower() or "circular" in msg.lower():
+            raise HTTPException(status.HTTP_409_CONFLICT, msg) from e
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, msg) from e
+    except SQLAlchemyError as e:
+        # Цикл в графе ловит триггер БД `trg_check_course_hierarchy_cycle`, и
+        # до сюда он доезжает как DBAPIError, а не DomainError — без этой ветки
+        # осмысленный отказ превращался бы в 500 «внутренняя ошибка».
+        msg = str(getattr(e, "orig", e))
+        if "circular" in msg.lower() or "цикл" in msg.lower():
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Такая связь создала бы цикл в иерархии курсов",
+            ) from e
+        raise
+
+    logger.info(
+        "tsk-433: структура курса %s изменена пользователем %s (родители=%s, replace=%s)",
+        course_id,
+        current_user.id,
+        payload.parent_course_ids,
+        payload.replace_parents,
+    )
+    return updated
+
+
+# ---------------------------------------------------------------------------
+# tsk-433: правка карточки курса из веб-кабинета
+# ---------------------------------------------------------------------------
+
+
+class CourseCardPatch(BaseModel):
+    """Правка карточки курса: то, что методист читает глазами.
+
+    Умышленно у́же, чем `CourseUpdate`: структура графа сюда не входит — она
+    правится через `PATCH /courses/{id}/structure`. Разделение то же, что у
+    материала и задания: содержание карточки и место в дереве — разные
+    операции с разной ценой ошибки.
+    """
+
+    title: Optional[str] = Field(
+        None, min_length=1, description="Название курса", examples=["Python для ЕГЭ"]
+    )
+    description: Optional[str] = Field(None, description="Описание курса")
+    access_level: Optional[AccessLevel] = Field(
+        None, description="Тип доступа/проверки", examples=["manual_check"]
+    )
+    course_uid: Optional[str] = Field(
+        None, description="Внешний код курса (уникален)", examples=["wp:python-ege"]
+    )
+    is_active: Optional[bool] = Field(
+        None,
+        description=(
+            "Курс в работе (tsk-886). `false` выводит курс из работы: он "
+            "пропадает из форм выбора и подбора домашней работы и перестаёт "
+            "принимать новые записи. Уже начатое не трогается."
+        ),
+        examples=[True, False],
+    )
+
+
+@router.patch(
+    "/courses/{course_id}/card",
+    response_model=CourseRead,
+    summary="Правка карточки курса (название, описание, доступ, код, работа)",
+    description=(
+        "Изменить то, что видно в карточке курса. Структура графа правится "
+        "отдельным путём `PATCH /courses/{course_id}/structure`.\n\n"
+        "`is_active=false` выводит курс из работы (tsk-886): он пропадает из "
+        "форм выбора и подбора домашней работы и перестаёт принимать новые "
+        "записи. Каскада нет — подкурсы выключенного корня остаются в работе: "
+        "подкурс входит и в другие программы.\n\n"
+        "Отличие от общего `PATCH /courses/{course_id}`: тот висит на legacy "
+        "`?api_key=` и браузеру недоступен. Перекрывать его узкой схемой нельзя "
+        "— у него шире контракт, которым пользуются ТГ-боты."
+    ),
+    responses={
+        200: {"description": "Карточка обновлена"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет править курсы"},
+        404: {"description": "Курс не найден"},
+        409: {"description": "Такой код курса уже занят другим курсом"},
+    },
+)
+async def patch_course_card(
+    course_id: int,
+    payload: CourseCardPatch = Body(...),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
+) -> Any:
+    """Обновить карточку курса.
+
+    Заведено по дизайн- и функциональному аудиту 2026-07-30: курс оставался
+    единственной сущностью кабинета, которую нельзя было править, — у материала
+    и задания правка была с Волны 2.
+
+    :param course_id: идентификатор курса.
+    :param payload: изменяемые поля карточки (все опциональны).
+    :returns: обновлённый курс.
+    :raises HTTPException: 404 — курса нет; 409 — код курса занят.
+    """
+    logger = logging.getLogger("api.courses_extra")
+    service = CoursesService()
+    course = await service.get_by_id(db, course_id)
+    if course is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Курс не найден")
+
+    data = payload.model_dump(exclude_unset=True)
+    if not data:
+        return course
+
+    try:
+        updated = await service.update(db, course, data)
+    except IntegrityError as e:
+        # `course_uid` уникален на уровне БД: без этой ветки занятый код давал
+        # бы 500 вместо объяснения.
+        await db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Такой код курса уже занят другим курсом.",
+        ) from e
+
+    logger.info(
+        "tsk-433: карточка курса %s изменена пользователем %s (поля=%s)",
+        course_id,
+        current_user.id,
+        sorted(data),
+    )
+    return updated
+
+
+# ---------------------------------------------------------------------------
+# tsk-553: настройки выборки заданий по сложности из кабинета методиста
+# (движок и формат tsk-314 — здесь только read/write поверх courses.sampling_config)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/courses/{course_id}/sampling",
+    response_model=CourseSamplingSettingsResponse,
+    summary="Настройки выборки заданий по сложности на подкурсе (tsk-553)",
+    description=(
+        "Текущий `sampling_config` подкурса (`enabled`/`threshold`/`easy_ratio`, "
+        "см. tsk-314) + текущее число активных EASY+NORMAL заданий — подсказка "
+        "методисту при выборе порога. Порог система не предлагает и не хардкодит."
+    ),
+    responses={
+        200: {"description": "Настройки отданы"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет менять настройки курса"},
+        404: {"description": "Курс не найден"},
+    },
+)
+async def get_course_sampling_endpoint(
+    course_id: int,
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
+) -> Any:
+    """Прочитать настройки выборки подкурса.
+
+    :param course_id: идентификатор подкурса.
+    :returns: `{sampling_config, easy_normal_count}`.
+    :raises HTTPException: 404 — курса нет.
+    """
+    service = CoursesService()
+    result = await service.get_sampling_settings(db, course_id)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Курс не найден")
+    return result
+
+
+@router.patch(
+    "/courses/{course_id}/sampling",
+    response_model=CourseSamplingSettingsResponse,
+    summary="Задать настройки выборки заданий по сложности на подкурсе (tsk-553)",
+    description=(
+        "Полная замена `sampling_config` (не partial-merge — методист правит "
+        "все поля разом через форму настроек). `sampling_config: null` сбрасывает "
+        "выборку (прежнее поведение движка: все задания). Активация выборки на "
+        "реальном подкурсе — продуктовое решение методиста, система его не "
+        "форсит и не подсказывает конкретное значение порога."
+    ),
+    responses={
+        200: {"description": "Настройки обновлены"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет менять настройки курса"},
+        404: {"description": "Курс не найден"},
+    },
+)
+async def patch_course_sampling_endpoint(
+    course_id: int,
+    payload: CourseSamplingSettingsRequest = Body(...),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
+) -> Any:
+    """Записать настройки выборки подкурса.
+
+    :param course_id: идентификатор подкурса.
+    :param payload: новый конфиг целиком либо `null`.
+    :returns: `{sampling_config, easy_normal_count}` после записи.
+    :raises HTTPException: 404 — курса нет.
+    """
+    logger = logging.getLogger("api.courses_extra")
+    service = CoursesService()
+    config = (
+        payload.sampling_config.model_dump()
+        if payload.sampling_config is not None
+        else None
+    )
+    course = await service.set_sampling_config(db, course_id, config)
+    if course is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Курс не найден")
+
+    logger.info(
+        "tsk-553: sampling_config курса %s изменён пользователем %s -> %r",
+        course_id,
+        current_user.id,
+        config,
+    )
+    result = await service.get_sampling_settings(db, course_id)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# tsk-992 (П3): рубильник повторения по следам ошибок на корневом курсе
+# (по образцу /courses/{id}/sampling; поле courses.retrieval_config)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/courses/{course_id}/retrieval",
+    response_model=CourseRetrievalConfig,
+    summary="Рубильник повторения по следам ошибок на курсе (tsk-992)",
+    description=(
+        "`{enabled}` из `courses.retrieval_config`. Пустое поле читается как "
+        "`enabled=false`. Действует на КОРНЕВОМ курсе — по нему ученик идёт по "
+        "программе; на подкурсе настройка ни на что не влияет."
+    ),
+    responses={
+        200: {"description": "Настройка отдана"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет менять настройки курса"},
+        404: {"description": "Курс не найден"},
+    },
+)
+async def get_course_retrieval_endpoint(
+    course_id: int,
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
+) -> Any:
+    """Прочитать рубильник повторения курса.
+
+    :param course_id: идентификатор курса.
+    :returns: `{enabled}`.
+    :raises HTTPException: 404 — курса нет.
+    """
+    result = await CoursesService().get_retrieval_config(db, course_id)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Курс не найден")
+    return result
+
+
+@router.put(
+    "/courses/{course_id}/retrieval",
+    response_model=CourseRetrievalConfig,
+    summary="Включить/выключить повторение по следам ошибок на курсе (tsk-992)",
+    description=(
+        "Полная замена `courses.retrieval_config`. По умолчанию повторение "
+        "выключено; включение на пилотном курсе — решение оператора. Выключение "
+        "прячет блок «Пора повторить», расписание учеников сохраняется."
+    ),
+    responses={
+        200: {"description": "Настройка записана"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет менять настройки курса"},
+        404: {"description": "Курс не найден"},
+    },
+)
+async def put_course_retrieval_endpoint(
+    course_id: int,
+    payload: CourseRetrievalConfig = Body(...),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
+) -> Any:
+    """Записать рубильник повторения курса.
+
+    :param course_id: идентификатор курса.
+    :param payload: `{enabled}`.
+    :returns: записанный `{enabled}`.
+    :raises HTTPException: 404 — курса нет.
+    """
+    config = payload.model_dump()
+    result = await CoursesService().set_retrieval_config(db, course_id, config)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Курс не найден")
+    logging.getLogger("api.courses_extra").info(
+        "tsk-992: retrieval_config курса %s изменён пользователем %s -> %r",
+        course_id, current_user.id, config,
+    )
+    return result
+
+
+# ---------------------------------------------------------------------------
+# tsk-994 (П5): рубильник итогового среза на корневом курсе
+# (по образцу /courses/{id}/retrieval; поле courses.final_check_config)
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/courses/{course_id}/final-check",
+    response_model=CourseFinalCheckConfig,
+    summary="Рубильник итогового среза на курсе (tsk-994)",
+    description=(
+        "`{enabled, size}` из `courses.final_check_config`. Пустое поле читается "
+        "как `enabled=false, size=10`. Действует на КОРНЕВОМ курсе."
+    ),
+    responses={
+        200: {"description": "Настройка отдана"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет менять настройки курса"},
+        404: {"description": "Курс не найден"},
+    },
+)
+async def get_course_final_check_endpoint(
+    course_id: int,
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
+) -> Any:
+    """Прочитать рубильник итогового среза курса.
+
+    :param course_id: идентификатор курса.
+    :returns: `{enabled, size}`.
+    :raises HTTPException: 404 — курса нет.
+    """
+    result = await CoursesService().get_final_check_config(db, course_id)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Курс не найден")
+    return result
+
+
+@router.put(
+    "/courses/{course_id}/final-check",
+    response_model=CourseFinalCheckConfig,
+    summary="Включить/выключить итоговый срез на курсе (tsk-994)",
+    description=(
+        "Полная замена `courses.final_check_config`. По умолчанию срез выключен; "
+        "включение на курсе — решение оператора. Срез — только диагностика: "
+        "статус курса, зависимости и выпуск он не меняет (Р4). Выключение прячет "
+        "карточку среза, пройденные срезы сохраняются."
+    ),
+    responses={
+        200: {"description": "Настройка записана"},
+        401: {"description": "Не аутентифицирован"},
+        403: {"description": "Роль не позволяет менять настройки курса"},
+        404: {"description": "Курс не найден"},
+        422: {"description": "Размер вне 1…50"},
+    },
+)
+async def put_course_final_check_endpoint(
+    course_id: int,
+    payload: CourseFinalCheckConfig = Body(...),
+    db: AsyncSession = Depends(get_bare_db),
+    current_user: CurrentUser = Depends(_STRUCTURE_GATE),
+) -> Any:
+    """Записать рубильник итогового среза курса.
+
+    :param course_id: идентификатор курса.
+    :param payload: `{enabled, size}`.
+    :returns: записанный `{enabled, size}`.
+    :raises HTTPException: 404 — курса нет.
+    """
+    config = payload.model_dump()
+    result = await CoursesService().set_final_check_config(db, course_id, config)
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Курс не найден")
+    logging.getLogger("api.courses_extra").info(
+        "tsk-994: final_check_config курса %s изменён пользователем %s -> %r",
+        course_id, current_user.id, config,
+    )
+    return result

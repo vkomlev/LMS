@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import random
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -877,6 +878,8 @@ async def test_progress_tree_marks_manual_items(graph):
     assert granted_task["manual"] is True
     assert granted_task["granted_by"] == ids["teacher"]
     assert granted_task["granted_at"] is not None
+    # tsk-1090: ручной зачёт — не сдача ученика, время сдачи пустое.
+    assert granted_task["last_submitted_at"] is None
 
     plain_task = by_key[("task", ids["task_root_b"])]
     assert plain_task["status"] == "OPEN" and plain_task["manual"] is False
@@ -953,10 +956,18 @@ async def test_progress_tree_has_course_nodes_and_parents(graph):
         if item["item_type"] in ("task", "material"):
             assert item["parent_course_id"] == item["course_id"]
 
-    # Учебный порядок: post-order — подкурс идёт раньше курса-контейнера,
-    # содержимое узла — сразу после его заголовка.
+    # Учебный порядок (tsk-1250): узел и его материалы — вступление ДО
+    # подразделов, задания узла — ПОСЛЕ подразделов.
     order = [(i["item_type"], i["item_id"]) for i in items]
-    assert order.index(("course", ids["child"])) < order.index(("course", ids["root"]))
+    assert order[:2] == [("course", ids["root"]), ("material", ids["material_root"])], (
+        "собственный материал узла идёт первым, до подразделов"
+    )
+    assert order.index(("material", ids["material_root"])) < order.index(
+        ("course", ids["child"])
+    )
+    assert order.index(("task", ids["task_child"])) < order.index(
+        ("task", ids["task_root_a"])
+    ), "задания узла — после его подразделов"
     assert order.index(("course", ids["child"])) < order.index(("task", ids["task_child"]))
     assert order.index(("material", ids["material_child"])) < order.index(
         ("task", ids["task_child"])
@@ -1218,6 +1229,124 @@ async def test_api_course_selector_respects_acl(graph, client):
     assert resp.json()["courses"] == []
 
 
+async def test_api_course_selector_marks_course_with_latest_activity_as_current(graph, client):
+    """tsk-917 п.4: `is_current` — курс, где ученик работал ПОСЛЕДНИМ, а не
+    первый по порядку записи. Тот же принцип, что и в подборе домашней
+    работы вне программы (tsk-913): активность считается по всему дереву
+    курса, а не только по корню.
+    """
+    ids, db = graph["ids"], graph["db"]
+    second = (
+        await db.execute(
+            text(
+                "INSERT INTO courses (title, access_level) "
+                "VALUES (:t, 'self_guided') RETURNING id"
+            ),
+            {"t": f"{_TAG} второй курс"},
+        )
+    ).scalar()
+    difficulty_id = (
+        await db.execute(text("SELECT id FROM difficulties ORDER BY id LIMIT 1"))
+    ).scalar()
+    second_task = (
+        await db.execute(
+            text(
+                "INSERT INTO tasks (task_content, solution_rules, course_id, "
+                "difficulty_id, external_uid, max_score, order_position) "
+                "VALUES (CAST(:tc AS jsonb), CAST(:sr AS jsonb), :cid, :did, "
+                ":uid, 10, 1) RETURNING id"
+            ),
+            {
+                "tc": json.dumps({"type": "SA", "stem": f"{_TAG} условие"}),
+                "sr": json.dumps({"max_score": 10}),
+                "cid": second,
+                "did": difficulty_id,
+                "uid": f"{_TAG}-second-{random.randint(10**8, 10**10)}",
+            },
+        )
+    ).scalar()
+    try:
+        # Записан ПОСЛЕ корня (order_number больше) — по порядку записи он
+        # был бы вторым, не первым.
+        await db.execute(
+            text(
+                "INSERT INTO user_courses (user_id, course_id, is_active, order_number) "
+                "VALUES (:u, :c, true, 2)"
+            ),
+            {"u": ids["student"], "c": second},
+        )
+        await db.commit()
+
+        # Решал в корне ДВА дня назад, во втором курсе — ВЧЕРА: второй курс
+        # должен стать активным, несмотря на то, что записан позже.
+        # Явные метки времени, а не `now()`: тест идёт в одной транзакции,
+        # `now()` внутри нее не меняется между запросами (та же грабля, что
+        # уже обходили explicit `at=` в тесте tsk-913).
+        async def submit_at(task_id: int, course_id: int, when) -> None:
+            attempt_id = (
+                await db.execute(
+                    text(
+                        "INSERT INTO attempts (user_id, course_id, root_course_id, source_system) "
+                        "VALUES (:u, :c, :c, 'test') RETURNING id"
+                    ),
+                    {"u": ids["student"], "c": course_id},
+                )
+            ).scalar()
+            await db.execute(
+                text(
+                    "INSERT INTO task_results (user_id, task_id, attempt_id, score, max_score, "
+                    "  is_correct, submitted_at, received_at, count_retry, checked_at, source_system) "
+                    "VALUES (:u, :t, :a, 10, 10, true, :at, :at, 0, :at, 'test')"
+                ),
+                {"u": ids["student"], "t": task_id, "a": attempt_id, "at": when},
+            )
+
+        now = datetime.now(timezone.utc)
+        await submit_at(ids["task_root_a"], ids["root"], now - timedelta(days=2))
+        await submit_at(second_task, second, now - timedelta(days=1))
+        await db.commit()
+
+        headers = {"Authorization": f"Bearer {graph['tokens']['teacher']}"}
+        resp = await client.get(
+            f"/api/v1/teacher/students/{ids['student']}/progress", headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+        courses = {c["course_id"]: c["is_current"] for c in resp.json()["courses"]}
+        assert courses == {ids["root"]: False, second: True}, (
+            "активным должен стать курс с ПОСЛЕДНЕЙ сдачей, а не первый по order_number"
+        )
+    finally:
+        await db.rollback()
+        await db.execute(
+            text("DELETE FROM task_results WHERE task_id = :t"), {"t": second_task}
+        )
+        await db.execute(
+            text("DELETE FROM attempts WHERE user_id = :u AND course_id = :c"),
+            {"u": ids["student"], "c": second},
+        )
+        await db.execute(
+            text("DELETE FROM user_courses WHERE user_id = :u AND course_id = :c"),
+            {"u": ids["student"], "c": second},
+        )
+        await db.execute(text("DELETE FROM tasks WHERE id = :t"), {"t": second_task})
+        await db.execute(text("DELETE FROM courses WHERE id = :c"), {"c": second})
+        await db.commit()
+
+
+async def test_api_course_selector_current_defaults_to_first_when_no_activity(graph, client):
+    """Без активности вовсе — активен первый по порядку записи, как и раньше
+    (поведение экрана до tsk-917 не должно измениться для этого случая)."""
+    ids = graph["ids"]
+    headers = {"Authorization": f"Bearer {graph['tokens']['teacher']}"}
+    resp = await client.get(
+        f"/api/v1/teacher/students/{ids['student']}/progress", headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    courses = resp.json()["courses"]
+    assert len(courses) == 1 and courses[0]["course_id"] == ids["root"]
+    assert courses[0]["is_current"] is True
+
+
 async def test_api_bulk_endpoint(graph, client):
     """Массовый эндпоинт по узлу отдаёт счётчики по всему поддереву."""
     ids = graph["ids"]
@@ -1468,7 +1597,11 @@ async def test_batch_task_states_match_individual_compute(graph):
     )
     by_id = {(i["item_type"], i["item_id"]): i for i in data["items"]}
     for tid in task_ids:
-        assert by_id[("task", tid)]["status"] == individual[tid].state, (
+        # tsk-918: пропущенное задание карточка показывает SKIPPED — движок
+        # про пропуск (tsk-111) не знает и держит OPEN; это единственное
+        # законное расхождение.
+        expected = "SKIPPED" if tid == ids["task_quiz"] else individual[tid].state
+        assert by_id[("task", tid)]["status"] == expected, (
             f"task {tid}: карточка ученика разошлась с поэлементным расчётом движка"
         )
 
@@ -1660,3 +1793,55 @@ async def test_progress_tree_blocked_limit_marks_attention_without_extra_signals
     other2 = {(i["item_type"], i["item_id"]): i for i in data2["items"]}[("task", ids["task_root_b"])]
     assert other2["status"] != "BLOCKED_LIMIT"
     assert other2["needs_attention"] is False, "несколько неудачных попыток без блокировки — не сигнал"
+
+
+# ─── tsk-919: пропустить задание ученику ─────────────────────────────────────
+
+
+async def test_api_skip_task_makes_it_optional_for_the_student(graph, client):
+    """Пропуск — не зачёт: задание уходит из незакрытых (SKIPPED), но не PASSED;
+    возврат снимает пропуск. Нуженко 12.09: задание с файлом Excel, которое он
+    перепрыгнул, — «в необязательные ему»."""
+    ids = graph["ids"]
+    headers = {"Authorization": f"Bearer {graph['tokens']['teacher']}"}
+    base = f"/api/v1/teacher/students/{ids['student']}/progress"
+    task_id = ids["task_root_a"]
+
+    skipped = await client.post(f"{base}/tasks/{task_id}/skip", headers=headers)
+    assert skipped.status_code == 200, skipped.text
+    assert skipped.json() == {
+        "student_id": ids["student"], "item_type": "task", "item_id": task_id,
+        "skipped": True, "already": False,
+    }
+    # Повтор — идемпотентно.
+    again = await client.post(f"{base}/tasks/{task_id}/skip", headers=headers)
+    assert again.status_code == 200 and again.json()["already"] is True
+
+    tree = await client.get(f"{base}?course_id={ids['root']}", headers=headers)
+    item = next(
+        i for i in tree.json()["items"]
+        if i["item_type"] == "task" and i["item_id"] == task_id
+    )
+    assert item["status"] == "SKIPPED" and item["manual"] is False, (
+        "пропуск должен читаться как SKIPPED, а не как ручной зачёт"
+    )
+
+    returned = await client.delete(f"{base}/tasks/{task_id}/skip", headers=headers)
+    assert returned.status_code == 200, returned.text
+    assert returned.json()["skipped"] is False and returned.json()["already"] is False
+    tree = await client.get(f"{base}?course_id={ids['root']}", headers=headers)
+    item = next(
+        i for i in tree.json()["items"]
+        if i["item_type"] == "task" and i["item_id"] == task_id
+    )
+    assert item["status"] == "OPEN"
+
+
+async def test_api_skip_denied_to_unlinked_teacher(graph, client):
+    """Тот же ACL, что у зачёта: чужой преподаватель — 403."""
+    ids = graph["ids"]
+    resp = await client.post(
+        f"/api/v1/teacher/students/{ids['student']}/progress/tasks/{ids['task_root_a']}/skip",
+        headers={"Authorization": f"Bearer {graph['tokens']['other']}"},
+    )
+    assert resp.status_code == 403, resp.text

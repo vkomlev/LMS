@@ -2,9 +2,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, List, Optional
 from datetime import datetime
 from sqlalchemy import (
-    Integer, String, Text, Boolean, DateTime, Numeric,
+    Integer, SmallInteger, String, Text, Boolean, DateTime, Numeric,
     Enum, ForeignKeyConstraint, Index, PrimaryKeyConstraint, text
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -60,6 +61,91 @@ class Courses(Base):
         nullable=False,
         comment="Доступен ли курс гостям без регистрации (Phase Y-5)",
     )
+    demo_task_limit: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        nullable=True,
+        comment=(
+            "tsk-423: макс. число разных заданий, которые гость может "
+            "проверить в этом is_public_demo-курсе. NULL = без лимита."
+        ),
+    )
+    sampling_config: Mapped[Optional[dict]] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment=(
+            "Выборка заданий по сложности на подкурс (tsk-314): "
+            "{enabled, threshold, easy_ratio}. NULL/enabled=false = все задания."
+        ),
+    )
+    retrieval_config: Mapped[Optional[dict]] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment=(
+            "Повторение по следам ошибок (tsk-992): {enabled}. "
+            "NULL/enabled=false — выключено."
+        ),
+    )
+    final_check_config: Mapped[Optional[dict]] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment=(
+            "Итоговый срез после курса (tsk-994): {enabled, size}. "
+            "NULL/enabled=false — выключено."
+        ),
+    )
+    is_exam: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+        comment=(
+            "tsk-873: курс подготовки к экзамену. Ставится ТОЛЬКО корневым "
+            "курсам: подкурс входит в разные программы, и свойство "
+            "принадлежит программе, а не ему. Признак «пора усложнить» "
+            "(tsk-649) к таким курсам не применяется — там правит срок"
+        ),
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("true"),
+        comment=(
+            "tsk-873: курс в работе. Выключенный не показывается в формах, не "
+            "попадает в подбор и недоступен через API до снятия признака"
+        ),
+    )
+    is_service: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+        comment=(
+            "tsk-877: служебный курс — не учит предмету, а объясняет "
+            "устройство сервиса и экзамена либо меряет вход. Его задания не "
+            "идут в аналитические признаки: 24 вопроса про кабинет в одиночку "
+            "закрывали порог «пора усложнить». Учебные вводные курсы этим "
+            "признаком НЕ помечаются"
+        ),
+    )
+    program_priority: Mapped[Optional[int]] = mapped_column(
+        SmallInteger,
+        nullable=True,
+        comment=(
+            "tsk-798: место номера ЕГЭ в сокращённой программе, меньше — "
+            "входит раньше. NULL = не размечено, такой подкурс не выпадает "
+            "никогда. Ставит методист: из данных этот порядок не выводится"
+        ),
+    )
+    strict_progression: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+        comment=(
+            "tsk-1500: жёсткая последовательность подкурсов — next-item не "
+            "отдаёт элементы следующего подкурса, пока в предыдущих есть "
+            "нерешённые обязательные задания (накопительно). Включает "
+            "методист на корневом курсе; ручные исключения учеников — "
+            "progression_overrides"
+        ),
+    )
     # tsk-182: только ветка poligon — реальный LMS курсы напрямую не продаёт,
     # колонка добавлена миграцией 20260726_010000_tsk182_poligon_tables
     # только для БД poligon_dev/test/stage (checkout/промокод).
@@ -76,6 +162,8 @@ class Courses(Base):
         primaryjoin=id == t_course_parents.c.course_id,
         secondaryjoin=id == t_course_parents.c.parent_course_id,
         back_populates="child_courses",
+        # tsk-996: parent_course_ids в ответах API — по id родителя, а не по плану
+        order_by=t_course_parents.c.parent_course_id,
     )
     # Дети курса (обратная сторона связи)
     child_courses: Mapped[List["Courses"]] = relationship(

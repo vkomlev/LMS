@@ -1,0 +1,42 @@
+{
+  "code": null,
+  "stem": "Ученик хотел найти элементы, которые есть в `a`, но нет в `b`, ИЛИ есть в `b`, но нет в `a` (встречаются ровно в одном из двух множеств), но результат оказался неверным:\n\n```python\na = {1, 2, 3, 4}\nb = {3, 4, 5, 6}\nresult = a & b\nprint(sorted(result))\n```\n\nКакой вариант строки `result = a & b` даст нужный результат? Проверьте свой выбор на элементах 1 и 3.",
+  "tags": null,
+  "type": "SC",
+  "media": null,
+  "table": null,
+  "title": "Исправление симметрической разности множеств",
+  "prompt": null,
+  "scales": null,
+  "options": [
+    {
+      "id": "A",
+      "text": "result = a & b",
+      "is_active": true,
+      "explanation": null
+    },
+    {
+      "id": "B",
+      "text": "result = a ^ b",
+      "is_active": true,
+      "explanation": null
+    },
+    {
+      "id": "C",
+      "text": "result = a | b",
+      "is_active": true,
+      "explanation": null
+    },
+    {
+      "id": "D",
+      "text": "result = a - b",
+      "is_active": true,
+      "explanation": null
+    }
+  ],
+  "has_hints": false,
+  "course_uid": null,
+  "hints_text": [],
+  "hints_video": [],
+  "difficulty_code": null
+}

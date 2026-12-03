@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, model_validator
@@ -35,9 +36,11 @@ class StudentResponse(BaseModel):
 
     Для разных типов задач используются разные поля:
     - SC/MC: selected_option_ids;
-    - SA/SA_COM: value; для типов с комментарием (SA_COM и т.п.) — опционально comment;
+    - SA: value;
+    - SA_COM: value + comment (comment обязателен, если не приложен файл — tsk-419);
     - TBL_COM: value — таблица одной строкой: ячейки ряда через пробел, ряды через
       перевод строки (любые пробельные символы допустимы, сравнение поячеечное);
+      comment — то же правило, что у SA_COM;
     - TA: text.
     """
 
@@ -61,7 +64,15 @@ class StudentResponse(BaseModel):
     )
     comment: Optional[str] = Field(
         default=None,
-        description="Комментарий ученика (SA_COM и др. типы с комментарием). Только хранение и выдача, на проверку/баллы не влияет.",
+        description=(
+            "Комментарий ученика — ход решения или код (SA_COM/TBL_COM). В расчёте баллов "
+            "не участвует (сверяется только value), но с tsk-419 ОБЯЗАТЕЛЕН для этих типов, "
+            "если к попытке не приложен файл: без комментария и без вложения ответ "
+            "не засчитывается (score=0, is_correct=false). Пробельная строка не считается "
+            "заполненной. Файл засчитывается только реально загруженный через "
+            "POST /attempts/{attempt_id}/attachments — meta.attachments в теле не подходит. "
+            "См. docs/frontend-contract-sa-com.md."
+        ),
         examples=["Мой комментарий к ответу", "", None],
     )
     meta: Optional[Dict[str, Any]] = Field(
@@ -146,6 +157,17 @@ class CheckResultDetails(BaseModel):
         description="Список оценок по рубрикам для развёрнутых ответов (TA).",
         examples=[[{"id": "content", "score": 5}], None],
     )
+    rejected_reason: Optional[Literal["evidence_required", "attachment_required", "text_required"]] = Field(
+        default=None,
+        description=(
+            "tsk-1168: ответ НЕ оценивался — его отклонил гейт сдачи, а не сверка с эталоном. "
+            "`evidence_required` — SA_COM/TBL_COM без комментария и файла (tsk-419); "
+            "`attachment_required` — задание требует файл (tsk-227); "
+            "`text_required` — пустой развёрнутый ответ (tsk-654). "
+            "Клиенту это сигнал показать «Ответ не принят» и причину, а не «Неверно»."
+        ),
+        examples=["evidence_required", None],
+    )
 
 
 class CheckFeedback(BaseModel):
@@ -206,6 +228,14 @@ class CheckResult(BaseModel):
             "None для обычных типов задач."
         ),
         examples=[{"информатика": 2, "python": 0}, None],
+    )
+    manual_check_due_at: Optional[datetime] = Field(
+        default=None,
+        description=(
+            "tsk-1176: работа ушла на ручную проверку, преподаватель проверит до этого "
+            "момента (submitted_at + REVIEW_SLA_HOURS). Заполняется только в ответе сдачи "
+            "(`POST /attempts/{id}/answers`); null — ручной проверки не будет."
+        ),
     )
 
 

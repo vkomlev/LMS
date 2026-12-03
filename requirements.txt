@@ -17,6 +17,8 @@ pydantic-settings==2.10.1
 pydantic_core==2.33.2
 python-dotenv==1.1.1
 python-multipart==0.0.20
+python-docx==1.2.0  # tsk-1255: импорт урока из docx
+Pillow==12.3.0  # tsk-1255: кадры презентации в WebP
 sniffio==1.3.1
 SQLAlchemy==2.0.41
 alembic>=1.18.0
@@ -36,3 +38,12 @@ bandit>=1.9.0
 
 # Phase Y-6 — escalation cron (review-loop)
 APScheduler>=3.10,<4
+
+# tsk-520 — файлы материалов лежат в S3-хранилище, а не на диске приложения
+boto3>=1.34
+
+# tsk-302 (направление 1) — статический анализ качества/стиля кода ученика
+# (turtle_sim) внутри изоляции песочницы tsk-412
+pylint>=3.0,<4.0
+radon>=6.0,<7.0
+certifi>=2024.2.2

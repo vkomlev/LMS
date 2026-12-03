@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import logging
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Body, status, Query
+from fastapi import APIRouter, Depends, Body, HTTPException, status, Query
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import get_db
+from app.auth.current_user import CurrentUser
+from app.api.deps import require_role, get_async_db, get_db
 from app.schemas.user_courses import (
     UserCourseBulkCreate,
     UserCourseListResponse,
     UserCourseReorderRequest,
     UserCourseRead,
+    UserCourseSwitchDirection,
     UserCourseWithCourse,
 )
 from app.services.user_courses_service import UserCoursesService
@@ -22,6 +26,7 @@ from sqlalchemy import select
 from app.schemas.courses import CourseRead
 
 router = APIRouter(tags=["user_courses"])
+logger = logging.getLogger(__name__)
 
 user_courses_service = UserCoursesService()
 teacher_courses_service = TeacherCoursesService()
@@ -65,11 +70,11 @@ async def _get_teacher_courses(
         .where(t_teacher_courses.c.teacher_id == user_id)
     )
     
-    # Сортировка
+    # Сортировка; tsk-996: id курса — добивка при равном linked_at (массовая привязка)
     if order_by_order:
-        stmt = stmt.order_by(t_teacher_courses.c.linked_at.desc())
+        stmt = stmt.order_by(t_teacher_courses.c.linked_at.desc(), Courses.id.desc())
     else:
-        stmt = stmt.order_by(t_teacher_courses.c.linked_at.asc())
+        stmt = stmt.order_by(t_teacher_courses.c.linked_at.asc(), Courses.id.asc())
     
     result = await db.execute(stmt)
     rows = result.all()
@@ -97,13 +102,15 @@ async def _get_student_courses(
     """Получить курсы студента из user_courses."""
     stmt = select(UserCourses).where(UserCourses.user_id == user_id)
     
+    # tsk-996: course_id — добивка при равных order_number/added_at
     if order_by_order:
         stmt = stmt.order_by(
             UserCourses.order_number.asc().nulls_last(),
-            UserCourses.added_at.asc()
+            UserCourses.added_at.asc(),
+            UserCourses.course_id.asc(),
         )
     else:
-        stmt = stmt.order_by(UserCourses.added_at.asc())
+        stmt = stmt.order_by(UserCourses.added_at.asc(), UserCourses.course_id.asc())
     
     # Явно загружаем связанные курсы
     stmt = stmt.options(selectinload(UserCourses.course))
@@ -126,12 +133,23 @@ async def _get_student_courses(
             course_id=uc.course_id,
             added_at=uc.added_at,
             order_number=uc.order_number,
+            is_active=bool(uc.is_active),
             course=course_read,
         )
         courses_list.append(course_data)
     
     return courses_list
 
+
+# tsk-433 Волна 3: чтение связей людей открыто кабинету методиста.
+# Персональные данные, поэтому только методист и админ; `is_service` в
+# require_role пропускает ТГ-ботов, которые ходят с ключом в адресе.
+_PEOPLE_READ_GATE = require_role("methodist", "admin")
+
+# tsk-433 Волна 3.2: зачисление на курсы из кабинета. Роли те же, что на
+# чтении людей; отдельная константа — чтобы запись можно было сузить позже,
+# не трогая чтение.
+_PEOPLE_WRITE_GATE = require_role("methodist", "admin")
 
 @router.get(
     "/users/{user_id}/courses",
@@ -177,7 +195,8 @@ async def get_user_courses_endpoint(
         examples=["teacher", "student"]
     ),
     order_by_order: bool = Query(True, description="Сортировать по order_number (True) или по added_at (False)"),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_PEOPLE_READ_GATE),
 ) -> UserCourseListResponse:
     """
     Получить список курсов пользователя с информацией о курсах.
@@ -253,6 +272,13 @@ async def get_user_courses_endpoint(
         404: {
             "description": "Пользователь не найден",
         },
+        409: {
+            "description": (
+                "Курс вложен в другой (зачислять можно только на корневой) "
+                "ЛИБО курс выведен из работы (`courses.is_active = false`, "
+                "tsk-886). В обоих случаях не зачисляется НИ ОДИН курс пачки."
+            )
+        },
         403: {"description": "Invalid or missing API Key"},
     },
 )
@@ -268,25 +294,102 @@ async def bulk_assign_courses_endpoint(
             },
         ],
     ),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_PEOPLE_WRITE_GATE),
 ) -> List[UserCourseRead]:
     """
     Массовая привязка курсов к пользователю.
-    
+
     Правила:
     - Курсы привязываются с автоматической нумерацией (order_number устанавливается триггером БД).
     - Если курс уже привязан к пользователю, он пропускается (не создается дубликат).
     - Порядок в списке course_ids определяет порядок order_number.
-    
+
     Ошибки:
     - 400: Пустой список курсов или некорректные данные.
     - 404: Пользователь не найден.
+    - 409: Курс вложен в другой — зачислять можно только на корневые (tsk-433).
     """
-    created_user_courses = await user_courses_service.bulk_assign_courses(
-        db, user_id, payload.course_ids
-    )
-    
+    try:
+        created_user_courses = await user_courses_service.bulk_assign_courses(
+            db, user_id, payload.course_ids
+        )
+    except SQLAlchemyError as exc:
+        # Триггер `trg_check_user_course_no_parents` запрещает зачисление на
+        # курс, у которого есть родитель: ученику выдаётся корневой курс, а
+        # главы внутри открываются движком. Без этой ветки методист получал бы
+        # голый 500 вместо объяснения (тот же приём, что с циклом иерархии
+        # в Волне 2.3).
+        if "has parents" in str(exc).lower():
+            await db.rollback()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail=(
+                    "Зачислять можно только на курс верхнего уровня. "
+                    "Выбранный курс вложен в другой — зачислите на курс, "
+                    "внутри которого он лежит."
+                ),
+            ) from exc
+        raise
+
     return [UserCourseRead.model_validate(uc) for uc in created_user_courses]
+
+
+@router.post(
+    "/users/{user_id}/courses/switch-direction",
+    response_model=UserCourseListResponse,
+    summary="Сменить направление ученика: новые курсы включить, старые выключить",
+    responses={
+        200: {"description": "Список курсов ученика после смены (с `is_active`)."},
+        400: {"description": "Пустая операция или курс в обоих списках."},
+        404: {"description": "Ученик не найден или не записан на курс к выключению."},
+        409: {"description": "Новый курс вложен в другой или выведен из работы — не изменено ничего."},
+    },
+)
+async def switch_direction_endpoint(
+    user_id: int,
+    payload: UserCourseSwitchDirection = Body(...),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_PEOPLE_WRITE_GATE),
+) -> UserCourseListResponse:
+    """Смена направления одним действием (tsk-1291).
+
+    Старые курсы выключаются, а не удаляются: прогресс сохраняется, курс
+    можно включить обратно этой же ручкой (передать его в `enroll_course_ids`).
+    Операция атомарна — при любом отказе не меняется ничего.
+    """
+    if await db.get(Users, user_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Пользователь с ID {user_id} не найден")
+    try:
+        await user_courses_service.switch_direction(
+            db,
+            user_id,
+            payload.enroll_course_ids,
+            payload.deactivate_course_ids,
+        )
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        if "has parents" in str(exc).lower():
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                detail=(
+                    "Зачислять можно только на курс верхнего уровня. "
+                    "Выбранный курс вложен в другой — ничего не изменено."
+                ),
+            ) from exc
+        raise
+    except Exception:
+        await db.rollback()
+        raise
+    logger.info(
+        "tsk-1291: смена направления ученика %s: +%s −%s (кто: %s)",
+        user_id, payload.enroll_course_ids, payload.deactivate_course_ids,
+        current_user.id,
+    )
+    return UserCourseListResponse(
+        user_id=user_id,
+        courses=await _get_student_courses(db, user_id),
+    )
 
 
 @router.patch(

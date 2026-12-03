@@ -12,12 +12,62 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.materials import Materials
 from app.repos.courses_repo import CoursesRepository
 from app.repos.materials_repo import MaterialsRepository
+from app.schemas.material_content import validate_material_content
 from app.schemas.materials import (
+    TRAINER_REQUIREMENT_LEVEL,
     MaterialsBulkUpsertItem,
     MaterialsBulkUpsertResponse,
     MaterialsBulkUpsertResultItem,
 )
+from app.services import trainers_service
 from app.services.base import BaseService
+
+logger_provenance = logging.getLogger(__name__)
+
+#: Поля материала, которые методист может править через кабинет и которые
+#: импорт обязан уважать (tsk-433). Остальные поля (`type`, `external_uid`,
+#: `course_id`) правке из веба не подлежат — их меняет только источник.
+MANUALLY_EDITABLE_FIELDS: frozenset[str] = frozenset(
+    {"title", "content", "description", "caption"}
+)
+
+
+#: Служебные поля, которые ручная правка тоже защищает от импорта (tsk-1403):
+#: `placement` импорт и так пишет только при явной передаче, но если методист
+#: разметил материал руками, явная передача из источника его не перебивает.
+#: Отдельно от `MANUALLY_EDITABLE_FIELDS`: тот список общий роутер ставит в
+#: пометку целиком, и правка места пометила бы ручными и текст.
+MANUALLY_PROTECTED_SERVICE_FIELDS: frozenset[str] = frozenset({"placement"})
+
+
+def _manually_edited_fields(existing: Materials) -> frozenset[str]:
+    """Поля материала, поправленные вручную и защищённые от перезаписи импортом.
+
+    Читает `materials.content_provenance` (tsk-433). Защита действует только
+    при `source = "manual_web"` и только для полей из `fields`, пересечённых с
+    белым списком: чужой или битый провенанс не должен уметь заблокировать
+    произвольную колонку.
+
+    :param existing: строка материала из БД.
+    :return: множество имён полей; пустое — защищать нечего.
+    """
+    prov = getattr(existing, "content_provenance", None)
+    if not isinstance(prov, dict) or prov.get("source") != "manual_web":
+        return frozenset()
+    raw_fields = prov.get("fields")
+    if not isinstance(raw_fields, list):
+        # Провенанс есть, но без внятного списка полей — считаем, что защищать
+        # нечего, и говорим об этом в лог: молчаливое «защитим всё» скрыло бы
+        # порчу данных, а молчаливое «не защитим ничего» — потерю правки.
+        logger_provenance.warning(
+            "materials.content_provenance без списка полей (material_id=%s): %r",
+            getattr(existing, "id", None),
+            prov,
+        )
+        return frozenset()
+    return frozenset(f for f in raw_fields if isinstance(f, str)) & (
+        MANUALLY_EDITABLE_FIELDS | MANUALLY_PROTECTED_SERVICE_FIELDS
+    )
 from app.utils.exceptions import DomainError
 
 logger = logging.getLogger(__name__)
@@ -36,6 +86,49 @@ class MaterialsService(BaseService[Materials]):
         super().__init__(repo or MaterialsRepository())
         self._courses_repo = CoursesRepository()
 
+    async def update(
+        self, db: AsyncSession, db_obj: Materials, obj_in: Dict[str, Any]
+    ) -> Materials:
+        """Обновить материал (generic CRUD PUT).
+
+        tsk-1247: у тренажёра содержимое проверяется схемой сценария и тогда,
+        когда `type` не передан (схема `MaterialUpdate` без типа content не
+        проверяет), а уровень обязательности всегда `recommended`.
+        """
+        effective_type = obj_in.get("type") or db_obj.type
+        if effective_type == "trainer":
+            if db_obj.type != "trainer" and obj_in.get("content") is None:
+                raise DomainError(
+                    "Смена типа на 'trainer' требует content {slug, scenario}", status_code=422,
+                )
+            if obj_in.get("content") is not None and "type" not in obj_in:
+                try:
+                    obj_in = {
+                        **obj_in,
+                        "content": validate_material_content("trainer", obj_in["content"]),
+                    }
+                except ValueError as exc:
+                    raise DomainError(
+                        f"Некорректная структура content для типа 'trainer': {exc}",
+                        status_code=422,
+                    ) from exc
+            obj_in = {**obj_in, "requirement_level": TRAINER_REQUIREMENT_LEVEL}
+            if obj_in.get("content") is not None:
+                conflict = await trainers_service.slug_conflict(
+                    db, obj_in["content"], exclude_id=db_obj.id
+                )
+                if conflict:
+                    raise DomainError(conflict, status_code=409)
+        return await super().update(db, db_obj, obj_in)
+
+    async def create(self, db: AsyncSession, obj_in: Dict[str, Any]) -> Materials:
+        """Создать материал; tsk-1247: slug тренажёра не занят другим сценарием (409)."""
+        if obj_in.get("type") == "trainer":
+            conflict = await trainers_service.slug_conflict(db, obj_in.get("content"))
+            if conflict:
+                raise DomainError(conflict, status_code=409)
+        return await super().create(db, obj_in)
+
     async def list_by_course(
         self,
         db: AsyncSession,
@@ -47,6 +140,7 @@ class MaterialsService(BaseService[Materials]):
         order_by: str = "order_position",
         skip: int = 0,
         limit: int = 100,
+        exclude_types: Optional[List[str]] = None,
     ) -> Tuple[List[Materials], int]:
         """Список материалов курса с фильтрацией и пагинацией. q — поиск по title/external_uid. Возвращает (items, total)."""
         course = await self._courses_repo.get(db, course_id)
@@ -61,6 +155,7 @@ class MaterialsService(BaseService[Materials]):
             order_by=order_by,
             skip=skip,
             limit=limit,
+            exclude_types=exclude_types,
         )
 
     async def search_materials(
@@ -221,11 +316,17 @@ class MaterialsService(BaseService[Materials]):
         бы изменённым на каждом переиздании — при том что UPDATE это поле
         уже не трогает, и статус `updated` был бы неправдой.
         """
-        if existing.title != item.title:
+        # tsk-433: поле, защищённое ручной правкой, в сравнении не участвует —
+        # UPDATE его всё равно не тронет, и расхождение с источником не повод
+        # отдавать статус `updated` (та же логика, что у непереданных полей).
+        protected = _manually_edited_fields(existing)
+        if "title" not in protected and existing.title != item.title:
             return False
-        if (existing.description or "") != (item.description or ""):
+        if "description" not in protected and (existing.description or "") != (
+            item.description or ""
+        ):
             return False
-        if (existing.caption or "") != (item.caption or ""):
+        if "caption" not in protected and (existing.caption or "") != (item.caption or ""):
             return False
         if existing.type != item.type:
             return False
@@ -244,6 +345,14 @@ class MaterialsService(BaseService[Materials]):
             and existing.order_position != item.order_position
         ):
             return False
+        if (
+            "placement" in item.model_fields_set
+            and "placement" not in protected
+            and (existing.placement or "head") != item.placement
+        ):
+            return False
+        if "content" in protected:
+            return True
         try:
             left = json.dumps(existing.content, sort_keys=True, default=str)
             right = json.dumps(item.content, sort_keys=True, default=str)
@@ -367,6 +476,20 @@ class MaterialsService(BaseService[Materials]):
                 )
                 continue
 
+            if item.type == "trainer":
+                conflict = await trainers_service.slug_conflict(
+                    db, item.content, exclude_key=(item.course_id, item.external_uid)
+                )
+                if conflict:
+                    val_results[key] = MaterialsBulkUpsertResultItem(
+                        course_id=item.course_id,
+                        external_uid=item.external_uid,
+                        status="error",
+                        error=conflict,
+                        error_type="validation",
+                    )
+                    continue
+
             pending.append((key, item))
 
         db_by_key: Dict[BulkKey, MaterialsBulkUpsertResultItem] = {}
@@ -400,6 +523,8 @@ class MaterialsService(BaseService[Materials]):
                     active_given = "is_active" in item.model_fields_set
                     position_given = "order_position" in item.model_fields_set
                     level_given = "requirement_level" in item.model_fields_set
+                    # tsk-1403: место в узле — по тому же правилу явной передачи.
+                    placement_given = "placement" in item.model_fields_set
                     row_key = (cid, ext)
                     existing = existing_map.get(row_key)
                     if existing:
@@ -409,6 +534,17 @@ class MaterialsService(BaseService[Materials]):
                             payload_data["order_position"] = item.order_position
                         if level_given:
                             payload_data["requirement_level"] = item.requirement_level
+                        if placement_given:
+                            payload_data["placement"] = item.placement
+                        # tsk-433: поля, поправленные методистом вручную через
+                        # кабинет, импорт не трогает. Иначе правка молча исчезала
+                        # бы при ближайшем переиздании из источника, и объяснить
+                        # её пропажу было бы нечем. Тот же принцип, что у
+                        # is_active/order_position выше (tsk-377/378), только
+                        # источник решения — не «передано ли поле», а пометка
+                        # ручной правки на самой строке.
+                        for protected in _manually_edited_fields(existing):
+                            payload_data.pop(protected, None)
                         if self._material_unchanged(existing, item):
                             db_by_key[key] = MaterialsBulkUpsertResultItem(
                                 course_id=cid,
@@ -437,6 +573,7 @@ class MaterialsService(BaseService[Materials]):
                                 "is_active": item.is_active,
                                 "order_position": item.order_position,
                                 "requirement_level": item.requirement_level,
+                                "placement": item.placement,
                             },
                             commit=False,
                         )

@@ -49,6 +49,10 @@ async def create_for_user(
     db.add(item)
     await db.flush()
     await db.refresh(item)
+    # tsk-1398: дубль во внешние каналы (ВК, MAX, Telegram) — после коммита.
+    from app.services import messenger_channel_service
+
+    messenger_channel_service.queue_for_inbox(db, user_id=user_id, inbox_kind=kind)
     return item
 
 
@@ -60,7 +64,7 @@ async def list_for_user(
     offset: int,
     unread_only: bool,
 ) -> list[Notifications]:
-    """Список inbox-записей пользователя, ORDER BY modified_at DESC."""
+    """Список inbox-записей пользователя, ORDER BY modified_at DESC, id DESC."""
     # SQL template с переключаемым WHERE-фрагментом; в template вставляется
     # только литерал из 2 вариантов (никакого user-input). Все динамические
     # значения идут через bind (user_id, limit, offset).
@@ -71,7 +75,7 @@ async def list_for_user(
         "FROM notifications "
         "WHERE user_id = :user_id "
         + unread_clause + " "  # nosec B608 — unread_clause из 2 литералов, не user-input
-        "ORDER BY modified_at DESC "
+        "ORDER BY modified_at DESC, id DESC "
         "LIMIT :limit OFFSET :offset"
     )
     result = await db.execute(
@@ -132,6 +136,32 @@ async def mark_read(
     if row is None:
         return None
     return row[0]
+
+
+async def mark_all_read(
+    db: AsyncSession,
+    user_id: int,
+    up_to: Optional[datetime] = None,
+) -> int:
+    """Пометить прочитанными все непрочитанные записи пользователя (tsk-1338).
+
+    `up_to` — граница по modified_at включительно: экран отмечает только то,
+    что успел загрузить, чтобы не «съесть» событие, пришедшее после загрузки.
+    Возвращает число помеченных строк.
+    """
+    clause = "AND modified_at <= :up_to" if up_to is not None else ""
+    params: dict[str, Any] = {"uid": user_id}
+    if up_to is not None:
+        params["up_to"] = up_to
+    result = await db.execute(
+        text(
+            "UPDATE notifications SET read_at = now() "
+            "WHERE user_id = :uid AND read_at IS NULL "
+            + clause  # nosec B608 — clause из 2 литералов, не user-input
+        ),
+        params,
+    )
+    return int(result.rowcount or 0)
 
 
 async def get_status(

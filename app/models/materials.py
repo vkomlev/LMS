@@ -2,6 +2,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Optional
 from sqlalchemy import (
+    CheckConstraint,
     Boolean,
     DateTime,
     Integer,
@@ -38,6 +39,9 @@ class Materials(Base):
             "course_id", "external_uid",
             name="uq_materials_course_external_uid",
         ),
+        CheckConstraint(
+            "placement IN ('head', 'after_children')", name="ck_materials_placement"
+        ),
         {"comment": "Учебные материалы"},
     )
 
@@ -59,7 +63,7 @@ class Materials(Base):
     type: Mapped[str] = mapped_column(
         Enum(
             "text", "video", "audio", "image", "link", "pdf", "office_document",
-            "script", "document",
+            "script", "document", "trainer",
             name="content_type",
         ),
         nullable=False,
@@ -80,8 +84,23 @@ class Materials(Base):
         nullable=False,
         comment="Content requirement level: skippable, recommended, required",
     )
+    placement: Mapped[str] = mapped_column(
+        String(16),
+        server_default=text("'head'"),
+        nullable=False,
+        comment="Место в узле (tsk-1403): head — до подразделов, after_children — после",
+    )
     external_uid: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True, comment="Внешний идентификатор для импорта (уникален в паре с course_id)"
+    )
+    content_provenance: Mapped[Optional[dict]] = mapped_column(
+        JSONB,
+        nullable=True,
+        comment=(
+            "Происхождение содержимого (tsk-433): "
+            "{source, edited_at, edited_by, fields}. source=manual_web → "
+            "перечисленные поля не перезаписываются импортом. NULL — правок руками не было."
+        ),
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

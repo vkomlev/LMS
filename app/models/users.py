@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, List, Optional
 from datetime import datetime
 from sqlalchemy import (
-    BigInteger, Integer, String, Text, DateTime,
+    BigInteger, Boolean, ForeignKey, Integer, String, Text, DateTime,
     UniqueConstraint, PrimaryKeyConstraint, text
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -48,6 +48,66 @@ class Users(Base):
         comment="Дата регистрации"
     )
     tg_id: Mapped[Optional[int]] = mapped_column(BigInteger, comment="Telegram ID")
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("true"),
+        comment="False — учётка деактивирована (обычно после слияния с другой)",
+    )
+    # tsk-1407. Метки гостевой сессии на момент регистрации — связь «сайт → оплата».
+    signup_attribution: Mapped[Optional[dict]] = mapped_column(
+        JSONB, nullable=True,
+        comment="Метки первого касания при регистрации (tsk-1407): utm_*, page, ветка квиза",
+    )
+    merged_into_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True,
+        comment="Если учётка слита в другую — id учётки-получателя",
+    )
+    # tsk-432. Блокировка — НЕ то же, что `is_active=false`. Слитая учётка
+    # исчезает из списков, потому что человека там больше нет; заблокированный
+    # человек есть, его работы и история нужны преподавателю — закрыт только вход.
+    blocked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+        comment="Когда закрыт вход. NULL — доступ открыт",
+    )
+    blocked_reason: Mapped[Optional[str]] = mapped_column(
+        Text, nullable=True,
+        comment="Почему закрыт вход — видно администратору в карточке",
+    )
+    blocked_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True, comment="Кто закрыл вход",
+    )
+    # tsk-427. Доп. поля профиля ученика — все nullable, заполняются позже в
+    # кабинете (не при регистрации). category — String+CHECK, не native ENUM
+    # (актуальный паттерн проекта, см. миграцию tsk427_profile_extra_fields).
+    category: Mapped[Optional[str]] = mapped_column(
+        String(32), nullable=True,
+        comment="Категория: school_student/university_student/college_student/applicant/adult",
+    )
+    school_grade: Mapped[Optional[int]] = mapped_column(
+        Integer, nullable=True,
+        comment="Класс (1-11), только для category=school_student",
+    )
+    # tsk-741. Отказ отвечать на вопрос про класс, заданный в кабинете. Ответ
+    # виден по school_grade выше; здесь — «спросили, человек закрыл вопрос»,
+    # иначе «спрашиваем один раз» нечем выполнить. NULL — вопрос ещё открыт.
+    school_grade_declined_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+        comment="Когда человек закрыл вопрос про класс, не ответив",
+    )
+    city: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True, comment="Город, свободный текст",
+    )
+    timezone: Mapped[Optional[str]] = mapped_column(
+        String(64), nullable=True,
+        comment="Часовой пояс, IANA-идентификатор (вводится вручную)",
+    )
+    # tsk-588. Откуда взялся пояс: 'manual' — вписал человек (профиль ученика,
+    # карточка методиста), 'auto' — снят с браузера при входе. Автозахват
+    # перезаписывает только 'auto' и пустое значение: выбор человека
+    # приоритетнее системного пояса устройства.
+    timezone_source: Mapped[Optional[str]] = mapped_column(
+        String(16), nullable=True,
+        comment="Источник пояса: manual (вписан человеком) | auto (снят с браузера)",
+    )
 
     role: Mapped[List["Roles"]] = relationship(
         "Roles", secondary=t_user_roles, back_populates="user"

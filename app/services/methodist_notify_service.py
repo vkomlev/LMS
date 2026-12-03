@@ -27,6 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services import audit_service, inbox_service
+from app.services import notification_names
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +128,11 @@ async def escalate_pending_timeout(
         "trigger": "timeout",
         "timeout_hours": int(timeout_hours),
     }
+    # tsk-1338: имя ученика и название задания вместо номера заявки.
+    student_name = await notification_names.user_display_name(db, student_id)
+    task_title = await notification_names.task_title(db, task_id)
+    payload["student_name"] = student_name
+    payload["task_title"] = task_title
 
     created = 0
     for mid in methodist_ids:
@@ -136,8 +142,8 @@ async def escalate_pending_timeout(
             kind="review_escalated",
             title="Эскалация: проверка зависла",
             content=(
-                f"Заявка на проверку №{result_id} ждёт ответа учителя более "
-                f"{timeout_hours} ч. Подключитесь, если требуется."
+                f"{student_name}: работа по заданию «{task_title}» ждёт проверки "
+                f"больше {timeout_hours} ч. Подключитесь, если нужно."
             ),
             payload=payload,
             created_by=None,
@@ -168,6 +174,79 @@ async def escalate_pending_timeout(
         },
     )
     return created
+
+
+async def escalate_help_request(
+    db: AsyncSession,
+    *,
+    request_id: int,
+    student_id: int,
+    task_id: int,
+    course_id: int | None,
+) -> int:
+    """tsk-303, уровень 3: заявка помощи уходит методисту после разбора.
+
+    Вызывается, когда ученик после индивидуального разбора отметил, что всё
+    ещё не понял. Заявка остаётся ОТКРЫТОЙ — методист разбирается с учеником
+    лично и закрывает её сам через уже существующий
+    `POST /teacher/help-requests/{id}/close` (методист входит в ACL заявок по
+    роли, отдельный канал закрытия не нужен).
+
+    В отличие от `escalate_pending_timeout`/`escalate_course_completion`
+    rate-limit здесь НЕ применяется: те две запускает cron и они способны
+    сыпать пачками, а тут — осознанное действие ученика, ровно одно на заявку
+    (повторную оценку сервис не принимает).
+
+    Возвращает число созданных уведомлений (0, если методистов в системе нет).
+    """
+    methodist_ids = await _list_methodist_user_ids(db)
+    if not methodist_ids:
+        logger.warning(
+            "tsk-303: нет методистов в БД (role=methodist), эскалация заявки %s не доставлена",
+            request_id,
+        )
+        return 0
+
+    payload = {
+        "request_id": int(request_id),
+        "student_id": int(student_id),
+        "task_id": int(task_id),
+        "course_id": int(course_id) if course_id is not None else None,
+        "trigger": "individual_review_not_understood",
+    }
+    # tsk-1338: имя ученика и название задания вместо номера заявки.
+    student_name = await notification_names.user_display_name(db, student_id)
+    task_title = await notification_names.task_title(db, task_id)
+    payload["student_name"] = student_name
+    payload["task_title"] = task_title
+    for mid in methodist_ids:
+        await inbox_service.create_for_user(
+            db,
+            user_id=mid,
+            kind="help_request_escalated",
+            title="Ученику не помог индивидуальный разбор",
+            content=(
+                f"{student_name}, задание «{task_title}»: после разбора с "
+                "преподавателем ученик всё ещё не разобрался. Нужен методист."
+            ),
+            payload=payload,
+            created_by=student_id,
+        )
+
+    await audit_service.log_event(
+        db,
+        audit_service.METHODIST_ESCALATION_TRIGGERED,
+        user_id=student_id,
+        details={
+            "request_id": int(request_id),
+            "student_id": int(student_id),
+            "task_id": int(task_id),
+            "course_id": int(course_id) if course_id is not None else None,
+            "trigger": "individual_review_not_understood",
+            "methodist_count": len(methodist_ids),
+        },
+    )
+    return len(methodist_ids)
 
 
 async def escalate_course_completion(
@@ -249,6 +328,11 @@ async def escalate_course_completion(
         "pending_result_ids": pending_ids,
         "trigger": "course_completion",
     }
+    # tsk-1338: имя ученика и название курса вместо голых номеров.
+    student_name = await notification_names.user_display_name(db, student_id)
+    course_title = await notification_names.course_title(db, course_id)
+    payload["student_name"] = student_name
+    payload["course_title"] = course_title
 
     created = 0
     for mid in methodist_ids:
@@ -258,8 +342,8 @@ async def escalate_course_completion(
             kind="course_pending_review",
             title="Курс завершён — но есть непроверенные задания",
             content=(
-                f"Студент {student_id} завершил курс {course_id}, "
-                f"однако {len(pending_ids)} задач ждёт оценки учителя."
+                f"{student_name} завершил(а) курс «{course_title}», но "
+                f"{len(pending_ids)} задач(и) ждут оценки преподавателя."
             ),
             payload=payload,
             created_by=None,
@@ -289,3 +373,80 @@ async def escalate_course_completion(
         },
     )
     return created
+
+
+async def escalate_learning_gap(
+    db: AsyncSession,
+    *,
+    signal_id: int,
+    course_id: int,
+    course_title: str,
+    student_id: int | None,
+    student_name: str | None,
+    teacher_id: int,
+    wrong_percent: int,
+    comment: str | None,
+) -> int:
+    """tsk-572: преподаватель передал методисту сигнал «нужно повторение».
+
+    Rate-limit НЕ применяется — сознательно, по тому же основанию, что и в
+    `escalate_help_request`: это осознанное действие человека, а не выстрел
+    cron'а. Преподаватель нажал кнопку один раз по конкретному ученику, и
+    придержать это письмо значит потерять единственный момент, когда он был
+    готов рассказать, что видел на занятии.
+
+    Комментарий преподавателя идёт ПЕРВЫМ абзацем, а не примечанием внизу:
+    долю ошибок методист и так видит на своём экране, а вот «болел две недели»
+    или «путает ввод и вывод, а не циклы» — это и есть причина, по которой
+    письмо вообще имеет смысл.
+    """
+    methodist_ids = await _list_methodist_user_ids(db)
+    if not methodist_ids:
+        logger.warning(
+            "tsk-572: некому передать сигнал %s — методистов в системе нет", signal_id
+        )
+        return 0
+
+    # tsk-1338: без номера — имя/email из users, иначе нейтральное «Ученик».
+    if student_name:
+        who = student_name
+    elif student_id:
+        who = await notification_names.user_display_name(db, student_id)
+    else:
+        who = "несколько учеников"
+    lines = []
+    if comment:
+        lines.append(f"Преподаватель: {comment}")
+    lines.append(f"{who} — «{course_title}», ошибок {wrong_percent}%.")
+    lines.append("Преподаватель считает, что нужен мини-курс повторения.")
+
+    payload = {
+        "signal_id": int(signal_id),
+        "course_id": int(course_id),
+        "student_id": int(student_id) if student_id is not None else None,
+        "teacher_id": int(teacher_id),
+        "wrong_percent": int(wrong_percent),
+        "trigger": "learning_gap_escalated",
+    }
+    for mid in methodist_ids:
+        await inbox_service.create_for_user(
+            db,
+            user_id=mid,
+            kind="learning_gap_escalated",
+            title="Преподаватель просит мини-курс повторения",
+            content="\n".join(lines),
+            payload=payload,
+            created_by=teacher_id,
+        )
+
+    await audit_service.log_event(
+        db,
+        audit_service.METHODIST_ESCALATION_TRIGGERED,
+        user_id=teacher_id,
+        details={**payload, "methodist_count": len(methodist_ids)},
+    )
+    logger.info(
+        "tsk-572: сигнал %s передан методистам (%s), ученик=%s, курс=%s",
+        signal_id, len(methodist_ids), student_id, course_id,
+    )
+    return len(methodist_ids)

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_bare_db
 from app.core.config import Settings
 from app.schemas.auth import AuthTokenResponse, TgInitRequest
+from app.services import pd_consent_service, user_block_service
 from app.services.auth import session_service
 from app.services.auth.guest_attribution_service import attribute_guest_session
 from app.services.auth.tg_init_service import (
@@ -19,6 +20,7 @@ from app.services.auth.cookie import set_refresh_cookie, set_session_cookie
 from app.services.auth.role_assign_service import ensure_student_access_request
 from app.services.audit_service import log_event
 from app.services.rate_limit_service import get_redis, is_rate_limited
+from app.services.user_merge_service import check_and_merge_duplicate_on_registration
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth/tg", tags=["auth"])
@@ -61,8 +63,19 @@ async def tg_init(
         db, tg_id_int, full_name, ip=ip, user_agent=ua,
     )
 
+    # tsk-432: заблокированному отказываем ДО создания сеанса — иначе он
+    # «вошёл бы» и упёрся в отказ на первом же экране, не понимая причины.
+    await user_block_service.assert_not_blocked(db, user.id)
+
+    # tsk-1335: в мини-приложении формы согласия пока нет — не блокируем,
+    # только записываем, если поля пришли.
+    if pd_consent_service.check_consent(body, source="tg", enforce=False):
+        await pd_consent_service.record_consent(db, request, body, source="tg", user_id=user.id)
+
     if body.guest_session_id:
-        await attribute_guest_session(db, body.guest_session_id, user.id)
+        await attribute_guest_session(
+            db, body.guest_session_id, user.id, is_new_user=created,
+        )
 
     access_token, refresh_token, _ = await session_service.create_session(db, user.id, ua)
     await log_event(db, "login_tg_initdata", user_id=user.id, ip=ip)
@@ -73,6 +86,18 @@ async def tg_init(
         logger.exception(
             "tsk-172 ensure_student_access_request failed user_id=%s", user.id
         )
+    if created:
+        # tsk-455: проверка на дубль с "плавающим" аккаунтом сразу при
+        # регистрации, не дожидаясь ручного запуска
+        # tsk442_auto_merge_duplicates.py. Soft-fail — не должно ломать
+        # авторизацию.
+        try:
+            await check_and_merge_duplicate_on_registration(db, new_user_id=user.id)
+        except Exception:
+            logger.exception(
+                "tsk-455 check_and_merge_duplicate_on_registration failed user_id=%s",
+                user.id,
+            )
     await db.commit()
 
     set_session_cookie(response, access_token)

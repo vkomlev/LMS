@@ -2,6 +2,8 @@
 
 Use these guards for FastAPI/API work when public contracts, auth, or external systems are touched.
 
+Apply [shared contract and result checks](../../codex-booster/references/booster-shared.md#integration-contract-drift), including all consumers of new fields/types and realistic response shapes in tests.
+
 ## Hardcoded URL Guard
 
 Production/public URLs must come from settings, not inline constants. Search service/core/client layers for hardcoded `http://` or `https://` values and either remove them or justify local-only test fixtures.
@@ -32,4 +34,3 @@ Mock-only success is insufficient for external write paths. Require either:
 ## Spec Test List
 
 If a tech spec names test files or edge cases, every named test must be present and passing, or the implementation remains `NOT_READY`.
-

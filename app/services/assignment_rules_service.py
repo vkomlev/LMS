@@ -26,8 +26,13 @@ from typing import Any, Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services import course_dependencies_enrollment_service
+from app.services import (
+    alumni_enrollment_guard,
+    course_activity_service,
+    course_dependencies_enrollment_service,
+)
 from app.utils.exceptions import DomainError
+from app.services.learning_gaps_service import learning_path_results_filter
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +134,24 @@ async def assign_course_to_student(
     already_enrolled = existing.fetchone() is not None
 
     if not already_enrolled:
+        # tsk-886: курс вне работы новых записей не принимает — ни от руки
+        # преподавателя, ни от правила автоназначения. Проверка ВНУТРИ ветки
+        # «связи ещё нет»: уже зачисленного ученика повторный вызов не трогает,
+        # и отказывать там не за что.
+        #
+        # Правилу автоназначения отказ не страшен: все три его вызова стоят под
+        # `except Exception` с мягким провалом — сработает предупреждение в
+        # журнале, а учебный поток не порвётся (ответ ученика к этому моменту
+        # уже зафиксирован своим коммитом).
+        await course_activity_service.assert_courses_active(
+            db, [resolved_course_id], action=f"назначение курса ({source})"
+        )
+        # tsk-894: тот же отказ для ученика-выпускника — новую связь заводить
+        # незачем ни правилу, ни ручному назначению учителем. Мягкий провал
+        # автоправила ловит это исключение ровно так же, как и tsk-886 выше.
+        await alumni_enrollment_guard.assert_not_alumni(
+            db, student_id, action=f"назначение курса ({source})"
+        )
         # order_number проставит триггер trg_set_user_course_order_number.
         await db.execute(
             text(
@@ -247,7 +270,11 @@ async def evaluate_rules_for_answer(
                 "SELECT id, trigger_event, condition, target_course_uid, refire_policy "
                 "FROM assignment_rule "
                 "WHERE is_active = true AND task_id = :task_id "
-                "AND trigger_event IN ('answer_value', 'task_failed')"
+                "AND trigger_event IN ('answer_value', 'task_failed') "
+                # tsk-996: каждое сработавшее правило зачисляет курс, а триггер
+                # ставит ему order_number = MAX+1 — порядок правил и есть порядок
+                # курсов в плане ученика. Без ORDER BY его решал план запроса.
+                "ORDER BY id"
             ),
             {"task_id": task_id},
         )
@@ -352,7 +379,9 @@ async def _evaluate_course_failed(
                 "SELECT id, condition, target_course_uid, refire_policy "
                 "FROM assignment_rule "
                 "WHERE is_active = true AND course_id = :course_id "
-                "AND trigger_event = 'course_failed'"
+                "AND trigger_event = 'course_failed' "
+                # tsk-996: порядок зачисления = порядок курсов в плане ученика.
+                "ORDER BY id"
             ),
             {"course_id": course_id},
         )
@@ -368,7 +397,10 @@ async def _evaluate_course_failed(
                 "SELECT "
                 "  COUNT(*) FILTER (WHERE is_correct IS NOT NULL) AS checked, "
                 "  COUNT(*) FILTER (WHERE is_correct = true) AS correct "
-                "FROM task_results WHERE attempt_id = :aid"
+                "FROM task_results tr WHERE tr.attempt_id = :aid "
+                # tsk-992: повтор лежит в той же курсовой попытке, но в долю
+                # верных по курсу не входит.
+                f"  AND {learning_path_results_filter('tr')}"
             ),
             {"aid": attempt_id},
         )
@@ -433,6 +465,7 @@ async def _accumulate_course_scales(
                 "JOIN tasks t ON t.id = tr.task_id "
                 "WHERE tr.user_id = :uid AND t.course_id = :cid "
                 "  AND tr.scale_scores IS NOT NULL "
+                f"  AND {learning_path_results_filter('tr')} "
                 "ORDER BY tr.task_id, tr.submitted_at DESC, tr.id DESC"
             ),
             {"uid": student_id, "cid": course_id},
@@ -451,13 +484,11 @@ async def _accumulate_course_scales(
     return totals
 
 
-def _quiz_scale_matched(condition: dict[str, Any], totals: dict[str, int]) -> bool:
-    """
-    Совпало ли правило ``quiz_scale`` с накопленными шкалами.
+def _quiz_scale_condition_matched(condition: dict[str, Any], totals: dict[str, int]) -> bool:
+    """Одиночное условие ``{scale, min_score}`` или ``{scale, mode: argmax}``.
 
-    ``min_score`` имеет приоритет: ``totals[scale] >= min_score``. Иначе режим
-    ``argmax``: шкала строго максимальна (уникальный победитель, балл > 0). При
-    отсутствии накопленных шкал — не срабатывает.
+    Вынесено из ``quiz_scale_matched``, чтобы тем же примитивом пользовались
+    и основное условие правила, и элементы исключающего списка ``none``.
     """
     scale = condition.get("scale")
     if not scale or scale not in totals:
@@ -476,6 +507,33 @@ def _quiz_scale_matched(condition: dict[str, Any], totals: dict[str, int]) -> bo
     return all(target > other for s, other in totals.items() if s != scale)
 
 
+def quiz_scale_matched(condition: dict[str, Any], totals: dict[str, int]) -> bool:
+    """
+    Совпало ли правило ``quiz_scale`` с накопленными шкалами.
+
+    Публичная (tsk-053): тем же правилом ``assignment_rule`` пользуется гостевой
+    квиз-лид-магнит, только вместо назначения курса ученику он показывает
+    рекомендацию посетителю. Условие подбора должно быть одно на оба контура —
+    иначе методист настроит правило, а на витрине увидит другой ответ.
+
+    Основное условие — как раньше, ``min_score`` или ``argmax`` (см.
+    ``_quiz_scale_condition_matched``). Необязательный ключ ``none`` (tsk-306) —
+    список условий той же формы: правило не срабатывает, если хотя бы одно из
+    них истинно. Нужен, когда шкала-победитель сама по себе неоднозначна между
+    аудиториями (например, интерес к Python общий для школьника и взрослого) и
+    другое правило должно перехватывать пересекающийся случай.
+    """
+    if not _quiz_scale_condition_matched(condition, totals):
+        return False
+
+    exclusions = condition.get("none")
+    if exclusions:
+        if any(_quiz_scale_condition_matched(excl, totals) for excl in exclusions):
+            return False
+
+    return True
+
+
 async def _evaluate_quiz_scale(
     db: AsyncSession,
     *,
@@ -490,7 +548,9 @@ async def _evaluate_quiz_scale(
                 "SELECT id, condition, target_course_uid, refire_policy "
                 "FROM assignment_rule "
                 "WHERE is_active = true AND course_id = :course_id "
-                "AND trigger_event = 'quiz_scale'"
+                "AND trigger_event = 'quiz_scale' "
+                # tsk-996: порядок зачисления = порядок курсов в плане ученика.
+                "ORDER BY id"
             ),
             {"course_id": course_id},
         )
@@ -513,7 +573,7 @@ async def _evaluate_quiz_scale(
             ):
                 continue
 
-            if not _quiz_scale_matched(condition, totals):
+            if not quiz_scale_matched(condition, totals):
                 continue
 
             await assign_course_to_student(

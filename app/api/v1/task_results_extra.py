@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from typing import List, Literal, Optional
 from datetime import datetime
@@ -7,14 +7,21 @@ from fastapi import APIRouter, Depends, Query, Body, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_
 
-from app.api.deps import get_db, get_async_db, get_current_user
+from app.api.deps import get_db, get_async_db, get_current_user, require_role
 from app.auth.current_user import CurrentUser
 from fastapi import HTTPException, status as http_status
 from app.schemas.task_results import TaskResultRead, TaskResultUpdate, TaskResultManualCheckRequest
 from app.services.task_results_service import TaskResultsService
+from app.services.learning_gaps_service import learning_path_results_clause
 
 
 router = APIRouter(tags=["task_results"])
+
+# tsk-433: агрегаты по курсу и заданию нужны в веб-кабинете методиста, а висели
+# на legacy `get_db` (только `?api_key=`) — из браузера были недоступны.
+# Персональная статистика (`/stats/by-user`) уже переведена на cookie в Y-5.2 и
+# имеет свою инлайн-проверку (студент видит только себя), поэтому не трогается.
+_STATS_GATE = require_role("teacher", "methodist", "admin")
 
 task_results_service = TaskResultsService()
 
@@ -324,13 +331,24 @@ async def manual_check_task_result(
         )
     
     # РћР±РЅРѕРІР»СЏРµРј СЂРµР·СѓР»СЊС‚Р°С‚; СЌС‚Р°Рї 3.9: СЃР±СЂР°СЃС‹РІР°РµРј claim РїРѕСЃР»Рµ РїСЂРѕРІРµСЂРєРё
-    update_data = TaskResultUpdate(
-        score=score,
-        checked_by=checked_by,
-        checked_at=datetime.now(),
-        is_correct=payload_data.get("is_correct"),
-        metrics=payload_data.get("metrics"),
-    )
+    # tsk-302 этап 0: поля, которых НЕТ в теле запроса, не должны затираться.
+    # Прежняя редакция передавала `metrics=payload_data.get("metrics")` безусловно,
+    # то есть ЯВНО — и `exclude_unset=True` такое поле уже не отбрасывает (оно
+    # «выставлено», пусть и в None). Итог: каждая ручная дооценка обнуляла metrics,
+    # унося комментарий предыдущей проверки. Тот же дефект был у `is_correct`.
+    # `payload_data` собран через `model_dump(exclude_unset=True)` выше, поэтому
+    # проверка «ключ пришёл» здесь достоверна и отличает «не прислано» от «прислан null».
+    update_kwargs: dict = {
+        "score": score,
+        "checked_by": checked_by,
+        "checked_at": datetime.now(),
+    }
+    if "is_correct" in payload_data:
+        update_kwargs["is_correct"] = payload_data["is_correct"]
+    if "metrics" in payload_data:
+        update_kwargs["metrics"] = payload_data["metrics"]
+
+    update_data = TaskResultUpdate(**update_kwargs)
     update_dict = update_data.model_dump(exclude_unset=True)
     update_dict["review_claimed_by"] = None
     update_dict["review_claim_token"] = None
@@ -365,7 +383,8 @@ async def manual_check_task_result(
 )
 async def get_task_stats(
     task_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_STATS_GATE),
 ) -> dict:
     """
     РџРѕР»СѓС‡РёС‚СЊ СЃС‚Р°С‚РёСЃС‚РёРєСѓ РїРѕ Р·Р°РґР°С‡Рµ.
@@ -402,7 +421,8 @@ async def get_task_stats(
 )
 async def get_course_stats(
     course_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_STATS_GATE),
 ) -> dict:
     """
     РџРѕР»СѓС‡РёС‚СЊ СЃС‚Р°С‚РёСЃС‚РёРєСѓ РїРѕ РєСѓСЂСЃСѓ.
@@ -565,6 +585,7 @@ async def get_user_detail(
         200: {
             "description": "РЎРїРёСЃРѕРє СЂРµР·СѓР»СЊС‚Р°С‚РѕРІ, С‚СЂРµР±СѓСЋС‰РёС… РїСЂРѕРІРµСЂРєРё",
         },
+        403: {"description": "Требуется роль teacher/methodist/admin (или сервисный ключ)"},
     },
 )
 async def get_pending_review_results(
@@ -574,19 +595,25 @@ async def get_pending_review_results(
         "mandatory",
         description=(
             "mandatory (default) — очередь обязательной ручной проверки: TA либо "
-            "SA_COM с manual_review_required=true (checked_at IS NULL, замок свободен). "
-            "Тот же предикат, что у claim-next (tsk-247). "
-            "optional — авто-проверенные SA_COM (checked_at IS NULL, is_correct задан, "
-            "manual_review_required=false), доступные для опционального просмотра (tsk-230)."
+            "SA/SA_COM/TBL_COM с manual_review_required=true (checked_at IS NULL, замок "
+            "свободен). Тот же предикат, что у claim-next (tsk-247). "
+            "optional — авто-проверенные SA/SA_COM/TBL_COM (checked_at IS NULL, is_correct "
+            "задан, manual_review_required=false), доступные для опционального просмотра "
+            "(tsk-230; SA добавлен tsk-372 follow-up)."
         ),
     ),
     limit: int = Query(50, ge=1, le=1000, description="РњР°РєСЃРёРјСѓРј Р·Р°РїРёСЃРµР№ РЅР° СЃС‚СЂР°РЅРёС†Рµ"),
     offset: int = Query(0, ge=0, description="РЎРјРµС‰РµРЅРёРµ"),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_async_db),
+    current_user: CurrentUser = Depends(_STATS_GATE),
 ) -> List[TaskResultRead]:
     """
     РџРѕР»СѓС‡РёС‚СЊ СЃРїРёСЃРѕРє СЂРµР·СѓР»СЊС‚Р°С‚РѕРІ Р·Р°РґР°РЅРёР№, С‚СЂРµР±СѓСЋС‰РёС… СЂСѓС‡РЅРѕР№ РїСЂРѕРІРµСЂРєРё.
-    
+
+    ACL (tsk-461): require_role("teacher","methodist","admin"), сервисный ключ
+    (TG_LMS боты) проходит через bypass. До этого висел на legacy `get_db`
+    (только `?api_key=`, без идентификации вызывающего).
+
     Р’РѕР·РІСЂР°С‰Р°РµС‚ СЂРµР·СѓР»СЊС‚Р°С‚С‹, РіРґРµ:
     - checked_at = null (РµС‰Рµ РЅРµ РїСЂРѕРІРµСЂРµРЅС‹)
     
@@ -603,7 +630,7 @@ async def get_pending_review_results(
     from sqlalchemy import select, and_, or_, text as sa_text
     from app.models.task_results import TaskResults
     from app.models.tasks import Tasks
-    from app.services.teacher_queue_service import mandatory_review_sql
+    from app.services.teacher_queue_service import mandatory_review_sql, optional_review_sql
 
     now = datetime.now(timezone.utc)
     if review_kind == "optional":
@@ -611,13 +638,16 @@ async def get_pending_review_results(
         # преподаватель МОЖЕТ пересмотреть (но не обязан). checked_at IS NULL
         # (учитель ещё не подтверждал) + is_correct задан авто-чеком +
         # manual_review_required=false (обязательные идут в mandatory-очередь).
+        # tsk-372: type/mrr-часть предиката вынесена в teacher_queue_service
+        # (optional_review_sql) — единый источник с портальным
+        # `/teacher/reviews/pending?review_kind=optional`.
         conditions = [
             TaskResults.checked_at.is_(None),
             TaskResults.is_correct.isnot(None),
-            sa_text("tasks.task_content->>'type' IN ('SA_COM','TBL_COM')"),
-            sa_text(
-                "COALESCE((tasks.solution_rules->>'manual_review_required')::boolean, false) = false"
-            ),
+            sa_text(optional_review_sql("tasks")),
+            # tsk-992/tsk-994: сдачи повтора и итогового среза на просмотр
+            # преподавателю не выносятся.
+            learning_path_results_clause(TaskResults.source_system),
         ]
     else:
         # mandatory (default): очередь обязательной ручной проверки. tsk-247:
@@ -628,7 +658,9 @@ async def get_pending_review_results(
         # в работу через «Следующую проверку».
         conditions = [
             TaskResults.checked_at.is_(None),
-            sa_text(mandatory_review_sql("tasks")),
+            # tsk-396: второй алиас — таблица task_results в этом select не
+            # переименована, предикату нужен вердикт конкретной работы.
+            sa_text(mandatory_review_sql("tasks", "task_results")),
             or_(
                 TaskResults.review_claim_expires_at.is_(None),
                 TaskResults.review_claim_expires_at < now,
@@ -648,7 +680,7 @@ async def get_pending_review_results(
         select(TaskResults)
         .join(Tasks, TaskResults.task_id == Tasks.id)
         .where(and_(*conditions))
-        .order_by(TaskResults.submitted_at.desc())
+        .order_by(TaskResults.submitted_at.desc(), TaskResults.id.desc())
         .limit(limit)
         .offset(offset)
     )

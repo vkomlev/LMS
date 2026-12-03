@@ -26,13 +26,17 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.cron_registry import register_interval_job
 from app.db.session import async_session_factory
 from app.services import methodist_notify_service
+# tsk-597: единый предикат обязательной очереди (tsk-247). Импортируется, а не
+# копируется: своя копия здесь уже разъезжалась с очередью и давала 100%
+# ложных срабатываний.
+from app.services.teacher_queue_service import mandatory_review_sql
 
 logger = logging.getLogger("app.escalation")
 
@@ -86,20 +90,66 @@ async def escalation_cron_tick(
                 FROM task_results tr
                 JOIN tasks t ON t.id = tr.task_id
                 WHERE tr.checked_at IS NULL
-                  AND t.task_content->>'type' IN ('SA_COM','TBL_COM','TA')
-                  -- tsk-210: эскалируем только первично-верные pending (ждут
-                  -- вторичной проверки учителя). SA_COM с is_correct=FALSE —
-                  -- честный FAILED, не pending. TA всегда is_correct=TRUE.
-                  AND tr.is_correct IS TRUE
+                  -- tsk-597: ТОТ ЖЕ предикат обязательной очереди, что у списка
+                  -- проверки и claim-next. Раньше здесь жила своя ось — «по типу
+                  -- задания + is_correct IS TRUE», — и она разъехалась с очередью
+                  -- ровно так же, как разъезжались список и claim-next до
+                  -- tsk-247. Эскалация обязана звать методиста ТОЛЬКО туда, куда
+                  -- он может прийти: если работы нет в обязательной очереди,
+                  -- звать его не к чему.
+                  --
+                  -- Чем это было на проде (замер 2026-08-08): 502 кандидата, из
+                  -- них 502 ложных. `SA_COM`/`TBL_COM` с manual_review_required
+                  -- = false проверены автоматом, а `is_correct=TRUE` им ставит
+                  -- оптимистичный зачёт при сдаче; `checked_at` у них не
+                  -- проставляется никогда, потому что вторичная проверка не
+                  -- положена. Старая ось видела их «зависшими» и через 48 ч
+                  -- звала методиста в очередь, где их нет и быть не должно.
+                  --
+                  -- Обратная сторона той же ошибки: `SA_COM` с
+                  -- manual_review_required=true держит `is_correct=NULL` до
+                  -- вердикта преподавателя, под ветку `is_correct IS TRUE` не
+                  -- подходил, под ветку `type='SA'` тоже — и настоящий кандидат
+                  -- не эскалировался бы НИКОГДА (зеркало tsk-438, где тот же
+                  -- разрыв закрыли для SA-manual). На проде такая работа есть:
+                  -- №15843, сдана 2026-08-08 12:57.
+                  --
+                  -- Гибридный режим (tsk-396) внутри общего предиката учтён:
+                  -- `partial_auto_check` + `is_correct=FALSE` — законченный
+                  -- авто-вердикт «числа не сошлись», работа к преподавателю и
+                  -- не шла.
+                  AND """
+                # nosec B608 — подставляется не пользовательский ввод, а
+                # SQL-фрагмент из `teacher_queue_service`, собранный из двух
+                # литеральных алиасов ('t', 'tr'). То же обоснование, что у
+                # остальных call-site этого предиката.
+                + mandatory_review_sql("t", "tr")
+                + """
                   AND tr.submitted_at < (now() - (:h || ' hours')::interval)
+                  -- tsk-582: пропускаем работу, только если эскалация УЖЕ была.
+                  -- Прежнее условие (`metrics IS NULL OR (typeof='object' AND
+                  -- NOT ? 'escalated_at')`) отсекало всё, что не объект, а в
+                  -- metrics при сдаче ложится НЕ SQL NULL, а JSON-null:
+                  -- Pydantic-поле metrics=None сериализуется в json null, для
+                  -- него `IS NULL` ложно, а jsonb_typeof даёт 'null'. Такие
+                  -- работы не проходили ни одну ветку и не эскалировались
+                  -- НИКОГДА (на проде 2026-08-08 — 268 зависших проверок,
+                  -- 23 курса, 0 строк с SQL NULL вообще). Тот же класс, что
+                  -- tsk-361 (solution_rules = JSON-null мимо IS NULL).
+                  -- Форма ниже ловит и SQL NULL, и JSON-null, и массив
+                  -- (`[null, {...}]` — след скрипта tsk-210, который дописывал
+                  -- metrics конкатенацией без typeof-гарда).
+                  --
+                  -- Ветка `metrics IS NULL` обязана стоять первой и явно:
+                  -- краткое `NOT (jsonb_typeof(...) = 'object' AND ... ? ...)`
+                  -- на SQL NULL даёт NULL, а не TRUE (трёхзначная логика), и
+                  -- отсекает ровно те строки, ради которых правка делалась.
                   AND (
                       tr.metrics IS NULL
-                      OR (
-                          jsonb_typeof(tr.metrics) = 'object'
-                          AND NOT (tr.metrics ? 'escalated_at')
-                      )
+                      OR jsonb_typeof(tr.metrics) <> 'object'
+                      OR NOT (tr.metrics ? 'escalated_at')
                   )
-                ORDER BY tr.submitted_at ASC
+                ORDER BY tr.submitted_at ASC, tr.id ASC
                 LIMIT 100
                 """
             ),
@@ -154,13 +204,14 @@ def start_scheduler() -> AsyncIOScheduler:
     interval_min = int(settings.escalation_cron_interval_min)
 
     scheduler = AsyncIOScheduler(timezone="UTC")
-    scheduler.add_job(
+    # tsk-940: первый проход — вскоре после старта (класс бага
+    # tsk-653/tsk-939 — см. docstring app/core/cron_registry.py).
+    register_interval_job(
+        scheduler,
         escalation_cron_tick,
-        trigger=IntervalTrigger(minutes=interval_min),
-        id="y6_escalation_cron",
-        replace_existing=True,
-        coalesce=True,
-        max_instances=1,
+        job_id="y6_escalation_cron",
+        startup_delay_min=settings.escalation_cron_startup_delay_min,
+        minutes=interval_min,
     )
     scheduler.start()
     _scheduler = scheduler

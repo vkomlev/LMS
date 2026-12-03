@@ -9,7 +9,8 @@ Teacher reviews API (Learning Engine V1, этап 3.9 + Phase Y-4):
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from datetime import date
+from typing import Literal, Optional
 
 from fastapi import (
     APIRouter,
@@ -223,6 +224,7 @@ async def review_grade(
             lock_token=body.lock_token,
             score=body.score,
             comment=body.comment,
+            feedback=body.feedback.model_dump() if body.feedback else None,
         )
     except GradeNotFoundError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "task_result не найден")
@@ -238,6 +240,11 @@ async def review_grade(
     is_correct_v: bool = grade_data["is_correct"]
     comment_v: Optional[str] = grade_data["comment"]
     task_title: Optional[str] = grade_data["task_title"]
+    # tsk-803: состояние ДО оценки. Раньше в payload уходил жёсткий None, и
+    # «что было» не сохранялось ни в inbox, ни в audit_event — переоценку
+    # нельзя было ни объяснить, ни откатить.
+    previous_score: Optional[int] = grade_data.get("previous_score")
+    previous_is_correct: Optional[bool] = grade_data.get("previous_is_correct")
 
     # Y-6 notification kind: positive grade → 'sa_com_graded' (existing UX),
     # negative → 'task_returned_for_rework' (NEW, student inbox показывает
@@ -264,7 +271,8 @@ async def review_grade(
             "max_score": max_score,
             "is_correct": is_correct_v,
             "comment": comment_v,
-            "previous_score": None,
+            "previous_score": previous_score,
+            "previous_is_correct": previous_is_correct,
         },
         created_by=body.teacher_id,
     )
@@ -284,6 +292,10 @@ async def review_grade(
             "score": score,
             "max_score": max_score,
             "is_correct": is_correct_v,
+            # tsk-803: без прежнего значения событие отвечает «что стало», но
+            # не «что было» — откатить оценку по такому журналу нельзя.
+            "previous_score": previous_score,
+            "previous_is_correct": previous_is_correct,
             "comment_length": len(comment_v) if comment_v else 0,
             "derived_via": "review_pass_threshold_ratio",
         },
@@ -572,6 +584,42 @@ async def get_pending_count_endpoint(
 async def list_pending_reviews_endpoint(
     teacher_id: int = Query(..., description="ID преподавателя"),
     course_id: Optional[int] = Query(None, description="Фильтр по курсу"),
+    review_kind: Literal["mandatory", "optional", "all"] = Query(
+        "mandatory",
+        description=(
+            "mandatory (default) — обязательная очередь: TA либо SA/SA_COM/TBL_COM с "
+            "manual_review_required=true (поведение как до tsk-372, без изменений). "
+            "optional — авто-проверенные SA/SA_COM/TBL_COM (manual_review_required=false, "
+            "is_correct задан), включая честно-заваленные — та же ось, что у бота "
+            "(tsk-230; SA добавлен tsk-372 follow-up — раньше был невидим нигде). "
+            "all — объединение обеих очередей."
+        ),
+    ),
+    has_evidence: Optional[bool] = Query(
+        None,
+        description=(
+            "tsk-372 follow-up: фильтр по наличию комментария/вложения в ответе "
+            "(response.comment — там же код, или response.meta.attachments). "
+            "None (default) — без фильтра."
+        ),
+    ),
+    user_id: Optional[int] = Query(
+        None, description="tsk-539: точный фильтр по ученику (ID)."
+    ),
+    student_name: Optional[str] = Query(
+        None,
+        min_length=2,
+        description=(
+            "tsk-539: фильтр по имени ученика (ILIKE по full_name, "
+            "регистронезависимо, минимум 2 символа)."
+        ),
+    ),
+    submitted_from: Optional[date] = Query(
+        None, description="tsk-539: нижняя граница даты сдачи (включительно)."
+    ),
+    submitted_to: Optional[date] = Query(
+        None, description="tsk-539: верхняя граница даты сдачи (включительно)."
+    ),
     limit: int = Query(50, ge=1, le=200, description="Размер страницы (max 200)"),
     offset: int = Query(0, ge=0, description="Смещение"),
     current_user: CurrentUser = Depends(get_current_user),
@@ -583,11 +631,35 @@ async def list_pending_reviews_endpoint(
     ACL-scope — `REVIEW_ACL_SQL` внутри запроса (только работы в course-tree
     преподавателя) + identity-гейт по `teacher_id`. Полный ответ ученика здесь
     не отдаётся (лёгкий item) — он приходит при claim конкретной работы.
+
+    tsk-372: `review_kind=optional`/`all` добавляют опциональную очередь
+    (авто-проверенные SA_COM/TBL_COM) — портал закрыл разрыв с ботом, который
+    её уже показывал (`/task-results/by-pending-review?review_kind=optional`).
+    Захват опциональной работы под оценку — существующий
+    `POST /{result_id}/claim` (claim_review_by_id), он не ограничен mandatory-
+    типами. `claim-next`/`pending-count`/`workload` НЕ меняются: они остаются
+    привязаны к обязательной очереди — счётчик «На проверке» в шапке портала
+    обязан совпадать с тем, что реально выдаёт «Следующая проверка» (см.
+    комментарий у `mandatory_review_sql`), иначе бейдж покажет число, которое
+    нельзя обнулить через claim-next (мотив бага tsk-210/247).
+
+    tsk-539: `user_id`/`student_name` (фильтр по ученику) и
+    `submitted_from`/`submitted_to` (диапазон дат сдачи, включительно с обеих
+    сторон). `limit`/`offset` были и раньше — SPW наконец их использует
+    («Показать ещё» вместо жёсткого `limit=100`, из-за которого очередь
+    обрывалась на сотне из 930 работ).
     """
     if not current_user.is_service and current_user.id != teacher_id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Access denied")
+    if submitted_from is not None and submitted_to is not None and submitted_to < submitted_from:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Конец периода раньше начала"
+        )
     items, total = await list_pending_reviews(
-        db, teacher_id, course_id=course_id, limit=limit, offset=offset
+        db, teacher_id, course_id=course_id, review_kind=review_kind,
+        has_evidence=has_evidence, user_id=user_id, student_name=student_name,
+        submitted_from=submitted_from, submitted_to=submitted_to,
+        limit=limit, offset=offset,
     )
     return PendingReviewListResponse(
         items=[PendingReviewItem(**it) for it in items], total=total

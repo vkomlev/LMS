@@ -22,10 +22,12 @@ from app.schemas.learning_guest import (
     GuestAttemptCreateRequest,
     GuestAttemptCreateResponse,
     GuestCourseInfoResponse,
+    GuestSessionCreateRequest,
     GuestSessionCreateResponse,
     GuestTaskResponse,
 )
 from app.services import learning_guest_service
+from app.services.quiz_funnel_service import sanitize_attribution
 from app.services.rate_limit_service import get_redis, is_rate_limited
 from app.utils.exceptions import DomainError
 
@@ -52,9 +54,14 @@ def _client_ip(request: Request) -> str | None:
 async def create_guest_session(
     request: Request,
     response: Response,
+    body: GuestSessionCreateRequest | None = None,
     db: AsyncSession = Depends(get_bare_db),
 ) -> GuestSessionCreateResponse:
-    """Создать анонимную guest-сессию и установить cookie."""
+    """Создать анонимную guest-сессию и установить cookie.
+
+    tsk-1407: метки страницы входа (квиз, диагностика, демо) пишутся в сессию
+    сразу — при регистрации они уйдут в `users.signup_attribution`.
+    """
     ip = _client_ip(request)
     ua = request.headers.get("user-agent")
 
@@ -63,7 +70,8 @@ async def create_guest_session(
         if await is_rate_limited(redis, f"guest_session:{ip}", max_requests=10, window_seconds=3600):
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Слишком много запросов")
 
-    session = GuestSession(ip=ip, ua_fingerprint=ua)
+    attribution = sanitize_attribution(body.attribution if body else None)
+    session = GuestSession(ip=ip, ua_fingerprint=ua, attribution=attribution or None)
     db.add(session)
     await db.flush()
     await db.commit()
@@ -89,10 +97,23 @@ async def create_guest_session(
 )
 async def get_guest_course_info(
     course_uid: str = Path(..., description="course_uid публичного demo-курса"),
+    guest_session: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_bare_db),
 ) -> GuestCourseInfoResponse:
-    """Вернуть info о demo-курсе (для SPW UX)."""
-    info = await learning_guest_service.get_demo_course_info(db, course_uid)
+    """Вернуть info о demo-курсе (для SPW UX).
+
+    tsk-301: вместе с курсом отдаётся остаток демо-лимита. Cookie разбирается так
+    же мягко, как в выдаче задания: без неё считать историю не по чему, и это не
+    ошибка — просто «использовано 0».
+    """
+    gs_uuid: UUID | None = None
+    if guest_session:
+        try:
+            gs_uuid = UUID(guest_session)
+        except ValueError:
+            pass
+
+    info = await learning_guest_service.get_demo_course_info(db, course_uid, gs_uuid)
     if info is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
@@ -117,6 +138,8 @@ async def get_guest_task(
 
     correct_answer / solution_rules в payload отсутствуют (защита от слива).
     SA_COM/TA задачи отдают 404 (нет teacher review без user).
+    tsk-702: снятое с публикации задание (`is_active = false`) тоже отдаёт 404 —
+    витрина не показывает то, что убрали.
     """
     ip = _client_ip(request)
     if ip:
@@ -124,7 +147,16 @@ async def get_guest_task(
         if await is_rate_limited(redis, f"guest_read:{ip}", max_requests=600, window_seconds=60):
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Слишком много запросов")
 
-    payload = await learning_guest_service.get_demo_task(db, task_id)
+    # tsk-423: без cookie/невалидный UUID — историю проверять не по чему,
+    # get_demo_task трактует None как «использовано 0», не блокирует.
+    gs_uuid_for_limit: UUID | None = None
+    if guest_session:
+        try:
+            gs_uuid_for_limit = UUID(guest_session)
+        except ValueError:
+            pass
+
+    payload = await learning_guest_service.get_demo_task(db, task_id, gs_uuid_for_limit)
     if payload is None:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
@@ -164,6 +196,8 @@ async def create_guest_attempt(
 
     Cookie `guest_session` обязательна; иначе 400.
     Rate-limit: 5/час/IP И 3/сутки/(guest_session) — оба должны пройти.
+    tsk-702: снятое с публикации задание (`is_active = false`) ответ не
+    принимает — 404, как если бы его не было среди публичных демо.
     """
     if not guest_session:
         raise HTTPException(

@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Table, Column, Integer, SmallInteger, ForeignKeyConstraint,
+    Table, Column, Integer, SmallInteger, Boolean, ForeignKeyConstraint,
     PrimaryKeyConstraint, text, DateTime
 )
 from app.db.base import Base
@@ -17,6 +17,14 @@ t_course_dependencies = Table(
         )
     ),
     Column("required_course_id", Integer, primary_key=True, nullable=False, comment="ID обязательного курса"),
+    Column(
+        "auto_assign", Boolean, nullable=False, server_default=text("true"),
+        comment=(
+            "tsk-231: выдавать ли требуемый курс автоматически всем, кто получает "
+            "зависимый курс. true — пререквизит для всех. false — выдаётся точечно: "
+            "блокирует только тех, кому назначен (мини-курсы повторения)."
+        )
+    ),
     ForeignKeyConstraint(
         ["course_id"], ["courses.id"],
         ondelete="CASCADE", name="course_dependencies_course_id_fkey"
@@ -64,6 +72,24 @@ t_student_teacher_links = Table(
     comment="Привязка студентов к преподавателям"
 )
 
+t_parent_student_links = Table(
+    "parent_student_links",
+    Base.metadata,
+    Column("parent_id", Integer, primary_key=True, nullable=False, comment="ID родителя"),
+    Column("student_id", Integer, primary_key=True, nullable=False, comment="ID студента"),
+    Column("linked_at",  DateTime(timezone=True), server_default=text("now()"), nullable=False, comment="Когда добавлена связка"),
+    ForeignKeyConstraint(
+        ["parent_id"], ["users.id"],
+        ondelete="CASCADE", name="parent_student_links_parent_id_fkey"
+    ),
+    ForeignKeyConstraint(
+        ["student_id"], ["users.id"],
+        ondelete="CASCADE", name="parent_student_links_student_id_fkey"
+    ),
+    PrimaryKeyConstraint("parent_id", "student_id", name="parent_student_links_pkey"),
+    comment="Привязка родителей к ученикам (tsk-478, кабинет родителя)"
+)
+
 t_course_parents = Table(
     "course_parents",
     Base.metadata,
@@ -88,6 +114,13 @@ t_course_parents = Table(
             "Не дублировать логику в коде приложения! "
             "См. docs/database-triggers-contract.md"
         )
+    ),
+    Column(
+        "is_transparent",
+        Boolean,
+        server_default=text("false"),
+        nullable=False,
+        comment="tsk-1198: подкурс прозрачен для этого родителя (задания в его списке)",
     ),
     ForeignKeyConstraint(
         ["course_id"], ["courses.id"],

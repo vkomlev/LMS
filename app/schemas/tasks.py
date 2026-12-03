@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Optional, List, Literal, Dict, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -90,7 +91,15 @@ class TaskRead(BaseModel):
     task_content: Any
     course_id: int
     difficulty_id: int
-    solution_rules: Optional[Any]
+    solution_rules: Optional[Any] = Field(
+        default=None,
+        description=(
+            "Правило проверки с верными ответами. Отдаётся только "
+            "привилегированному вызывающему (сервисный ключ, admin / "
+            "methodist / teacher); ученику всегда `null` — иначе верный "
+            "ответ виден во вкладке «Сеть» до отправки своего (tsk-460)."
+        ),
+    )
 
     external_uid: Optional[str] = None
     max_score: Optional[int] = None
@@ -101,6 +110,32 @@ class TaskRead(BaseModel):
         description=(
             "Позиция в курсе (управляется триггерами БД; "
             "в норме всегда заполнен после INSERT триггером)."
+        ),
+    )
+    anchor_material_id: Optional[int] = Field(
+        default=None,
+        description=(
+            "tsk-996: материал того же раздела (или, фаза D, раздела-хозяина "
+            "прозрачного подкурса задания), сразу после которого задание "
+            "стоит в учебном порядке. NULL — в конце раздела (после всех "
+            "материалов и подразделов). Порядок ученику отдаёт сервер."
+        ),
+    )
+    anchor_source: Optional[Literal["publish", "manual"]] = Field(
+        default=None,
+        description=(
+            "tsk-996: кто поставил якорь — `manual` (методист в кабинете) или "
+            "`publish` (публикатор). Переиздание не перезаписывает `manual`, "
+            "в том числе сознательное «в конце раздела» (якорь NULL)."
+        ),
+    )
+    content_provenance: Optional[dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "Пометка ручной правки (tsk-433): {source, edited_at, edited_by, "
+            "fields}. Клиенту нужна, чтобы показать методисту, что эти поля "
+            "источник больше не обновляет, и дать «вернуть к источнику». "
+            "Не путать с difficulty_provenance — та про обоснование сложности."
         ),
     )
 
@@ -115,6 +150,17 @@ class TaskRead(BaseModel):
     has_hints: bool = Field(
         default=False,
         description="True, если есть хотя бы одна подсказка (текст или видео).",
+    )
+    updated_at: Optional[datetime] = Field(
+        default=None,
+        description=(
+            "Когда последний раз меняли содержимое задания (tsk-760): условие, "
+            "правило проверки, сложность, балл, курс, активность. Ставится "
+            "триггером БД; перестановка порядка правкой не считается. NULL — с "
+            "момента введения отметки задание не трогали. Нужна ContentBackbone: "
+            "переиздание курса сверяет её с датой своей публикации и не трогает "
+            "задание, если после публикации его правили здесь."
+        ),
     )
 
     model_config = ConfigDict(from_attributes=True)
@@ -190,7 +236,33 @@ class TaskUpsertItem(BaseModel):
     is_active: bool = True
     requirement_level: RequirementLevel = "required"
     order_position: int | None = None
+    override_manual_edit: bool = Field(
+        default=False,
+        description=(
+            "Записать поверх ручной правки (tsk-760). По умолчанию задание с "
+            "пометкой `content_provenance` импорт не трогает — это защищает "
+            "работу, сделанную в LMS. Флаг нужен служебным round-trip "
+            "инструментам ContentBackbone (гигиена условия, докачка картинок в "
+            "хранилище): они читают задание ОТСЮДА, чинят и кладут обратно, то "
+            "есть чинят как раз ту версию, которую защита бережёт. Обычному "
+            "импорту флаг не нужен и означал бы перенос сырья поверх выверенного."
+        ),
+    )
     difficulty_provenance: dict[str, Any] | None = None
+    anchor_external_uid: str | None = Field(
+        default=None,
+        description=(
+            "tsk-996 (ADR-0008): external_uid материала, сразу после которого "
+            "задание стоит в учебном порядке узла (публикатор ContentBackbone "
+            "ставит материал H2-раздела задания, `{base}#m{N}`). Ищется среди "
+            "материалов курса самого задания, затем (фаза D) среди материалов "
+            "курса, к которому курс задания подвешен прозрачной связью "
+            "(tsk-1198, банк заданий в уроке); не найден — якорь не "
+            "ставится, в ответе предупреждение. Ставит `anchor_source='publish'` "
+            "и не трогает ручной якорь методиста (`manual`). Поле не передано — "
+            "якорь не меняется; явный null снимает якорь публикатора."
+        ),
+    )
 
 
 class TaskBulkUpsertRequest(BaseModel):
@@ -212,8 +284,13 @@ class TaskBulkUpsertResultItem(BaseModel):
 class TaskBulkUpsertResponse(BaseModel):
     """
     Ответ bulk-upsert'а задач.
+
+    `warnings` (tsk-996) — что принято, но применено не целиком: якорь
+    `anchor_external_uid`, не найденный среди материалов узла задания и его
+    прозрачного хозяина.
     """
     results: List[TaskBulkUpsertResultItem]
+    warnings: List[str] = Field(default_factory=list)
 
 class TaskValidateRequest(BaseModel):
     """

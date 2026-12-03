@@ -92,6 +92,16 @@ class CourseUpdate(BaseModel):
     title: Optional[str] = Field(None, description="Название курса", examples=["Python: продвинутый уровень"])
     access_level: Optional[AccessLevel] = Field(None, description="Тип доступа/проверки", examples=["manual_check"])
     description: Optional[str] = Field(None, description="Описание курса")
+    strict_progression: Optional[bool] = Field(
+        None,
+        description=(
+            "tsk-1500: жёсткая последовательность подкурсов — next-item не отдаёт "
+            "элементы следующего подкурса, пока в предыдущих есть нерешённые "
+            "обязательные задания (накопительно). Смысл имеет на корневом курсе; "
+            "null = не менять"
+        ),
+        examples=[None, True, False],
+    )
     parent_course_ids: Optional[List[int]] = Field(
         None,
         description="Список ID родительских курсов. null = не изменять, [] = сделать корневым. Для указания order_number используйте parent_courses.",
@@ -151,6 +161,15 @@ class CourseRead(BaseModel):
     )
     created_at: datetime
     is_required: bool
+    strict_progression: bool = Field(
+        default=False,
+        description=(
+            "tsk-1500: жёсткая последовательность подкурсов — next-item не "
+            "отдаёт элементы следующего подкурса, пока в предыдущих есть "
+            "нерешённые обязательные задания. Смысл на корневом курсе"
+        ),
+        examples=[False, True],
+    )
     course_uid: str | None = Field(
         None,
         description="Внешний код курса (для импорта/интеграций), например 'COURSE-PY-01'. Может быть null для старых курсов.",
@@ -160,6 +179,17 @@ class CourseRead(BaseModel):
         default=False,
         description="Доступен ли курс гостям без регистрации (Phase Y-5).",
         examples=[False, True],
+    )
+    is_active: bool = Field(
+        default=True,
+        description=(
+            "Курс в работе (tsk-886). `false` — курс выведен из работы: он не "
+            "предлагается в формах выбора, не попадает в подбор домашней "
+            "работы и не принимает новых записей (зачисление, закрепление "
+            "преподавателя, начало попытки). Уже существующее — история, "
+            "прогресс, открытая попытка — остаётся видимым и рабочим."
+        ),
+        examples=[True, False],
     )
 
     model_config = ConfigDict(from_attributes=True)
@@ -267,6 +297,14 @@ class CourseDependenciesBulkCreate(BaseModel):
         description="Список ID курсов-зависимостей для добавления. Минимум 1 элемент.",
         examples=[[2, 3, 4], [7, 8]],
     )
+    auto_assign: bool = Field(
+        True,
+        description=(
+            "tsk-231: true (умолчание) — пререквизит для всех, требуемые курсы "
+            "раздаются автоматически и блокируют весь поток. false — выдаются "
+            "точечно: не раздаются никому и блокируют только тех, кому назначены."
+        ),
+    )
 
     model_config = ConfigDict(
         json_schema_extra={
@@ -281,6 +319,20 @@ class CourseDependenciesBulkCreate(BaseModel):
                 }
             ]
         }
+    )
+
+
+class CourseDependencyImpact(BaseModel):
+    """tsk-231: превью влияния ДО добавления зависимости (для confirm-диалога методиста).
+
+    Блокировка через course_dependencies с `auto_assign=true` глобальная и
+    мгновенная — действует на ВСЕХ уже зачисленных на course_id учеников, не
+    только на тех, кто провалил задание (решение оператора, план tsk-231).
+    Прецедент случайной массовой блокировки — tsk-523. У точечной зависимости
+    (`auto_assign=false`, фаза 6) мгновенно заблокированных нет.
+    """
+    affected_students_count: int = Field(
+        ..., description="Сколько уже зачисленных студентов course_id будет немедленно заблокировано"
     )
 
 

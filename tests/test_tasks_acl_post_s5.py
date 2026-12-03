@@ -61,17 +61,21 @@ async def _create_user_with_session(
     return u.id, token
 
 
-async def _create_task(db, *, course_id: int, type_: str = "SC") -> tuple[int, str]:
+async def _create_task(
+    db, *, course_id: int, type_: str = "SC", is_active: bool = True,
+) -> tuple[int, str]:
     ext = f"y4ps5-task-{random.randint(10**8, 10**10)}"
     res = await db.execute(
         text(
-            "INSERT INTO tasks (external_uid, max_score, task_content, course_id, difficulty_id) "
-            "VALUES (:ext, 10, CAST(:content AS jsonb), :cid, 1) RETURNING id"
+            "INSERT INTO tasks (external_uid, max_score, task_content, course_id, "
+            "difficulty_id, is_active) "
+            "VALUES (:ext, 10, CAST(:content AS jsonb), :cid, 1, :act) RETURNING id"
         ),
         {
             "ext": ext,
             "content": json.dumps({"type": type_, "stem": "y4ps5-test"}),
             "cid": course_id,
+            "act": is_active,
         },
     )
     tid = res.scalar_one()
@@ -230,6 +234,11 @@ async def test_student_without_user_courses_denied(db, client):
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 403
+        # tsk-1108: машинный код — по нему SPW открывает демо-задание вошедшему
+        # без зачисления; текст отказа прежний (его читают клиенты).
+        body = resp.json()
+        assert body["payload"]["code"] == "not_enrolled", body
+        assert body["detail"] == "Доступ к задаче запрещён: вы не зачислены в этот курс"
     finally:
         await _cleanup(db, user_ids=[uid], task_ids=[tid])
 
@@ -302,6 +311,293 @@ async def test_legacy_query_api_key_bypasses(db, client):
         assert resp.status_code == 200, resp.text
     finally:
         await _cleanup(db, user_ids=[], task_ids=[tid])
+
+
+# ─── tsk-697: выключенное задание закрыто для ученика ──────────────────────
+
+
+@pytest.mark.asyncio
+async def test_student_denied_inactive_task_by_id(db, client):
+    """Ученик зачислен в курс, но задание выключено → 404, а не содержимое.
+
+    Регресс-тест на дефект, найденный живьём 26.08.2026: движок отдавал по
+    выключенному заданию 404 (`/learning/tasks/{id}/state`), а прямая ссылка на
+    карточку возвращала стем и варианты целиком.
+    """
+    root_id, _child, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="student")
+    await _enroll_user_in_course(db, user_id=uid, course_id=root_id)
+    tid, _ext = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/{tid}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 404, resp.text
+        assert "y4ps5-test" not in resp.text, "стем не должен утечь в тело 404"
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[tid])
+
+
+@pytest.mark.asyncio
+async def test_student_denied_inactive_task_by_external(db, client):
+    """Вторая дверь к тому же заданию — по внешнему идентификатору."""
+    root_id, _child, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="student")
+    await _enroll_user_in_course(db, user_id=uid, course_id=root_id)
+    tid, ext = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/by-external/{ext}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 404, resp.text
+        assert "y4ps5-test" not in resp.text, "стем не должен утечь в тело 404"
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[tid])
+
+
+@pytest.mark.asyncio
+async def test_student_denied_inactive_task_before_acl_check(db, client):
+    """Чужое выключенное задание тоже 404 — ACL срабатывает первым (403 →
+    отличать «нет доступа» от «выключено» ученику не даём в обе стороны)."""
+    root_id, _child, gid = await _pick_root_with_grandchild(db)
+    other_root = await _pick_other_root(db, exclude_root_id=root_id)
+    uid, token = await _create_user_with_session(db, role_name="student")
+    await _enroll_user_in_course(db, user_id=uid, course_id=other_root)
+    tid, _ext = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/{tid}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code in (403, 404), resp.text
+        assert "y4ps5-test" not in resp.text
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[tid])
+
+
+@pytest.mark.asyncio
+async def test_methodist_still_sees_inactive_task(db, client):
+    """Методисту выключенное задание нужно: на нём стоит карточка кабинета
+    (`/methodist/tasks/{id}`) и переключатель активности."""
+    _root, _c, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="methodist")
+    tid, ext = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/{tid}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["is_active"] is False
+
+        resp2 = await client.get(
+            f"/api/v1/tasks/by-external/{ext}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp2.status_code == 200, resp2.text
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[tid])
+
+
+@pytest.mark.asyncio
+async def test_teacher_still_sees_inactive_task(db, client):
+    """Преподаватель разбирает сдачу по снятому заданию — экран проверки
+    ответа тянет карточку задания и без неё оценивает вслепую."""
+    _root, _c, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="teacher")
+    tid, _ext = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/{tid}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, resp.text
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[tid])
+
+
+@pytest.mark.asyncio
+async def test_service_key_still_sees_inactive_task(db, client):
+    """Сервисный ключ (ТГ-боты, ContentBackbone CLI) читает задание независимо
+    от активности: превью «как ученик» и переиздание идут по нему."""
+    _root, _c, gid = await _pick_root_with_grandchild(db)
+    tid, ext = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/{tid}",
+            headers={"X-API-Key": _service_api_key()},
+        )
+        assert resp.status_code == 200, resp.text
+
+        resp2 = await client.get(
+            f"/api/v1/tasks/by-external/{ext}",
+            headers={"X-API-Key": _service_api_key()},
+        )
+        assert resp2.status_code == 200, resp2.text
+    finally:
+        await _cleanup(db, user_ids=[], task_ids=[tid])
+
+
+@pytest.mark.asyncio
+async def test_student_history_survives_inactive_task(db, client):
+    """Своя история сдач не завязана на карточку задания: `/me/tasks/{id}/history`
+    отвечает по выключенному заданию как прежде.
+
+    На проде 443 выключенных задания имеют сдачи (7 учеников, 1552 записи) —
+    404 на карточке не должен закрывать ученику просмотр собственных ответов.
+    """
+    root_id, _child, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="student")
+    await _enroll_user_in_course(db, user_id=uid, course_id=root_id)
+    tid, _ext = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/me/tasks/{tid}/history",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, resp.text
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[tid])
+
+
+# ─── tsk-699: список заданий курса не отдаёт ученику выключенные ───────────
+
+
+@pytest.mark.asyncio
+async def test_student_course_list_hides_inactive_tasks(db, client):
+    """Хвост tsk-697, но оптом: `GET /tasks/by-course/{id}` по умолчанию
+    (`is_active` не передан) отдавал ученику стемы ВСЕХ заданий курса, включая
+    снятые с публикации. На проде 26.08.2026 — 1220 выключенных из 7629.
+    """
+    root_id, _child, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="student")
+    await _enroll_user_in_course(db, user_id=uid, course_id=root_id)
+    active_id, _ea = await _create_task(db, course_id=gid, is_active=True)
+    inactive_id, _ei = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/by-course/{gid}?limit=1000",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, resp.text
+        ids = {t["id"] for t in resp.json()}
+        assert active_id in ids, "активное задание курса ученику по-прежнему видно"
+        assert inactive_id not in ids
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[active_id, inactive_id])
+
+
+@pytest.mark.asyncio
+async def test_student_cannot_request_inactive_tasks_explicitly(db, client):
+    """`?is_active=false` не должен быть дверью в обход: ученику фильтр
+    принудительно `true`, поэтому в срезе выключенных для него пусто."""
+    root_id, _child, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="student")
+    await _enroll_user_in_course(db, user_id=uid, course_id=root_id)
+    active_id, _ea = await _create_task(db, course_id=gid, is_active=True)
+    inactive_id, _ei = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/by-course/{gid}?is_active=false&limit=1000",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, resp.text
+        ids = {t["id"] for t in resp.json()}
+        assert inactive_id not in ids
+        assert active_id in ids, (
+            "фильтр подменён на is_active=true, поэтому отдаются активные"
+        )
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[active_id, inactive_id])
+
+
+@pytest.mark.asyncio
+async def test_methodist_course_list_still_shows_inactive_tasks(db, client):
+    """Кабинет методиста стоит на прежнем поведении: без параметра — оба
+    задания, `is_active=false` — срез выключенных (tsk-559)."""
+    _root, _child, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="methodist")
+    active_id, _ea = await _create_task(db, course_id=gid, is_active=True)
+    inactive_id, _ei = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/by-course/{gid}?limit=1000",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, resp.text
+        ids = {t["id"] for t in resp.json()}
+        assert {active_id, inactive_id} <= ids
+
+        resp2 = await client.get(
+            f"/api/v1/tasks/by-course/{gid}?is_active=false&limit=1000",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp2.status_code == 200, resp2.text
+        ids2 = {t["id"] for t in resp2.json()}
+        assert inactive_id in ids2
+        assert active_id not in ids2
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[active_id, inactive_id])
+
+
+@pytest.mark.asyncio
+async def test_service_key_course_list_still_shows_inactive_tasks(db, client):
+    """Сервисный ключ: переиздание ContentBackbone и ТГ-боты обходят курс
+    через `by-course` и рассчитывают увидеть выключенные задания тоже."""
+    _root, _child, gid = await _pick_root_with_grandchild(db)
+    active_id, _ea = await _create_task(db, course_id=gid, is_active=True)
+    inactive_id, _ei = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/by-course/{gid}?limit=1000",
+            headers={"X-API-Key": _service_api_key()},
+        )
+        assert resp.status_code == 200, resp.text
+        ids = {t["id"] for t in resp.json()}
+        assert {active_id, inactive_id} <= ids
+    finally:
+        await _cleanup(db, user_ids=[], task_ids=[active_id, inactive_id])
+
+
+@pytest.mark.asyncio
+async def test_teacher_course_list_still_shows_inactive_tasks(db, client):
+    """Преподаватель разбирает сдачи по снятым заданиям — список курса ему
+    отдаётся как раньше."""
+    _root, _child, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="teacher")
+    active_id, _ea = await _create_task(db, course_id=gid, is_active=True)
+    inactive_id, _ei = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/by-course/{gid}?limit=1000",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, resp.text
+        ids = {t["id"] for t in resp.json()}
+        assert {active_id, inactive_id} <= ids
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[active_id, inactive_id])
+
+
+@pytest.mark.asyncio
+async def test_student_course_list_stem_not_leaked(db, client):
+    """Прямая проверка утечки: стем выключенного задания не должен попасть в
+    тело ответа ученику ни в каком виде."""
+    root_id, _child, gid = await _pick_root_with_grandchild(db)
+    uid, token = await _create_user_with_session(db, role_name="student")
+    await _enroll_user_in_course(db, user_id=uid, course_id=root_id)
+    inactive_id, ext = await _create_task(db, course_id=gid, is_active=False)
+    try:
+        resp = await client.get(
+            f"/api/v1/tasks/by-course/{gid}?limit=1000",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert ext not in resp.text, "external_uid выключенного задания утёк"
+    finally:
+        await _cleanup(db, user_ids=[uid], task_ids=[inactive_id])
 
 
 # ─── 404 ────────────────────────────────────────────────────────────────────

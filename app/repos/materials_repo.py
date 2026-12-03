@@ -17,6 +17,8 @@ from sqlalchemy.sql import text
 
 from app.models.materials import Materials
 from app.repos.base import BaseRepository
+from app.utils.id_query import parse_id_query
+from app.utils.ilike import escape_ilike
 
 
 class MaterialsRepository(BaseRepository[Materials]):
@@ -34,9 +36,11 @@ class MaterialsRepository(BaseRepository[Materials]):
         order_by: str = "order_position",
         skip: int = 0,
         limit: int = 100,
+        exclude_types: Optional[List[str]] = None,
     ) -> Tuple[List[Materials], int]:
         """
         Список материалов курса с фильтрацией и пагинацией.
+        exclude_types: типы, которых в выдаче нет (tsk-1247: тренажёры ученику при выключенном рубильнике).
         q: поиск по title и external_uid (ILIKE %q%).
 
         Returns:
@@ -46,8 +50,13 @@ class MaterialsRepository(BaseRepository[Materials]):
         count_stmt = select(func.count()).select_from(Materials).where(Materials.course_id == course_id)
 
         if q and q.strip():
-            pattern = f"%{q.strip()}%"
-            cond = (Materials.title.ilike(pattern)) | (Materials.external_uid.ilike(pattern))
+            # tsk-566: буквальный % / _ в запросе экранируется — иначе сработал
+            # бы как wildcard ILIKE, а не как искомый текст (та же находка, что tsk-565).
+            pattern = f"%{escape_ilike(q.strip())}%"
+            cond = (
+                Materials.title.ilike(pattern, escape='\\')
+                | Materials.external_uid.ilike(pattern, escape='\\')
+            )
             stmt = stmt.where(cond)
             count_stmt = count_stmt.where(cond)
         if is_active is not None:
@@ -56,6 +65,9 @@ class MaterialsRepository(BaseRepository[Materials]):
         if type_filter is not None:
             stmt = stmt.where(Materials.type == type_filter)
             count_stmt = count_stmt.where(Materials.type == type_filter)
+        if exclude_types:
+            stmt = stmt.where(Materials.type.not_in(exclude_types))
+            count_stmt = count_stmt.where(Materials.type.not_in(exclude_types))
 
         total = (await db.execute(count_stmt)).scalar() or 0
 
@@ -82,7 +94,10 @@ class MaterialsRepository(BaseRepository[Materials]):
         limit: int = 100,
     ) -> Tuple[List[Materials], int]:
         """
-        Поиск материалов по title и external_uid (ILIKE).
+        Поиск материалов по ID, title и external_uid.
+
+        Число или `id-<N>` (tsk-567) — точный поиск по `materials.id`, иначе
+        ILIKE по title/external_uid.
         course_id: опционально; при отсутствии — поиск по всем курсам.
 
         Returns:
@@ -90,8 +105,26 @@ class MaterialsRepository(BaseRepository[Materials]):
         """
         if not q or not q.strip():
             return [], 0
-        pattern = f"%{q.strip()}%"
-        cond = (Materials.title.ilike(pattern)) | (Materials.external_uid.ilike(pattern))
+
+        # tsk-567: «110» / «id-110» / «ID-110» — точный поиск по PK, а не по
+        # тексту (external_uid материала не связан с видимым ID, ILIKE его в
+        # принципе не найдёт).
+        id_query = parse_id_query(q)
+        if id_query is not None:
+            id_stmt = select(Materials).where(Materials.id == id_query)
+            if course_id is not None:
+                id_stmt = id_stmt.where(Materials.course_id == course_id)
+            id_result = await db.execute(id_stmt)
+            items = list(id_result.scalars().all())
+            return items, len(items)
+
+        # tsk-565: буквальный % / _ в запросе экранируется — иначе сработал
+        # бы как wildcard ILIKE, а не как искомый текст.
+        pattern = f"%{escape_ilike(q.strip())}%"
+        cond = (
+            Materials.title.ilike(pattern, escape='\\')
+            | Materials.external_uid.ilike(pattern, escape='\\')
+        )
 
         stmt = select(Materials).where(cond)
         count_stmt = select(func.count()).select_from(Materials).where(cond)
@@ -133,7 +166,7 @@ class MaterialsRepository(BaseRepository[Materials]):
         stmt = select(Materials).where(
             Materials.course_id == course_id,
             Materials.id.in_(material_ids),
-        ).order_by(Materials.order_position.asc().nulls_last())
+        ).order_by(Materials.order_position.asc().nulls_last(), Materials.id.asc())
         result = await db.execute(stmt)
         return list(result.scalars().all())
 

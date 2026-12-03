@@ -1,5 +1,6 @@
 # app/repos/courses_repo.py
 
+from types import SimpleNamespace
 from typing import Optional, List, Dict, Any, Tuple, Iterable, Set
 from sqlalchemy import select, text, delete, insert, or_, update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,6 +9,32 @@ from sqlalchemy.orm import selectinload
 from app.models.courses import Courses
 from app.models.association_tables import t_course_parents
 from app.repos.base import BaseRepository
+
+
+# tsk-662: ключ кеша дерева курса внутри `AsyncSession.info`. Сессия живёт
+# ровно один запрос (`get_async_db` открывает её на запрос и закрывает), а
+# крон — один тик, поэтому кеш не переживает запрос и не может «залипнуть»
+# между ними. Один и тот же корень раньше обходился по нескольку раз за
+# запрос: `resolve_next_item` считает и множество доступных курсов, и обход
+# самого корня, а сводка занятия — на КАЖДОГО из 7-12 участников группы,
+# у которых дерево одно и то же.
+_TREE_CACHE_KEY = "tsk662_course_tree_cache"
+
+
+def course_tree_cache(db: AsyncSession) -> Dict[int, List[int]]:
+    """Кеш обхода дерева курса, живущий ровно столько же, сколько сессия."""
+    cache = db.info.get(_TREE_CACHE_KEY)
+    if cache is None:
+        cache = {}
+        db.info[_TREE_CACHE_KEY] = cache
+    return cache
+
+
+def invalidate_course_tree_cache(db: AsyncSession) -> None:
+    """Сбросить кеш дерева: иерархия в этой сессии изменилась."""
+    db.info.pop(_TREE_CACHE_KEY, None)
+    # tsk-1198: связи «прозрачен для родителя» — часть той же иерархии.
+    db.info.pop("tsk1198_transparent_links", None)
 
 
 class CoursesRepository(BaseRepository[Courses]):
@@ -21,14 +48,19 @@ class CoursesRepository(BaseRepository[Courses]):
     async def get_children(
         self,
         db: AsyncSession,
-        course_id: int
+        course_id: int,
+        hide_transparent: bool = False,
     ) -> List[tuple[Courses, Optional[int]]]:
         """
         Получить прямых детей курса (потомки первого уровня).
-        
+
         Возвращает список кортежей (course, order_number).
         Сортировка: по order_number (NULL в конце), затем по id.
         ⚠️ ВАЖНО: order_number автоматически управляется триггером БД.
+
+        ⚠️ Отдаёт ORM-объекты с подгруженными родителями (второй запрос) —
+        это нужно API (`CourseRead.parent_course_ids`). Обходу дерева нужны
+        только id/порядок: там `get_child_rows`, а не этот метод (tsk-662).
         """
         stmt = (
             select(Courses, t_course_parents.c.order_number)
@@ -40,8 +72,48 @@ class CoursesRepository(BaseRepository[Courses]):
             )
             .options(selectinload(Courses.parent_courses))
         )
+        if hide_transparent:
+            # tsk-1198: прозрачный для этого родителя подкурс — не раздел.
+            stmt = stmt.where(t_course_parents.c.is_transparent.is_(False))
         result = await db.execute(stmt)
         return [(row[0], row[1]) for row in result.all()]
+
+    async def get_child_rows(
+        self,
+        db: AsyncSession,
+        course_id: int,
+    ) -> List[Tuple[int, Optional[int], str]]:
+        """Прямые дети курса для ОБХОДА дерева: `(id, order_number, title)`.
+
+        Лёгкий брат `get_children` (tsk-662). Отличий два, оба про цену:
+
+        1. Не грузит `parent_courses`. Родители узла обходу не нужны, а
+           `selectinload` — это ВТОРОЙ запрос на каждый узел: обход дерева
+           из 103 узлов стоил 206 запросов вместо 103.
+        2. Не создаёт ORM-объекты `Courses` вовсе. Иначе частично
+           загруженный курс осел бы в identity map сессии, и соседний код,
+           отдающий этот же курс наружу, получил бы пустой
+           `parent_course_ids` — свойство модели молча отдаёт `[]`, когда
+           связь не загружена, то есть поле обнулилось бы БЕЗ ошибки.
+
+        Сортировка та же, что у `get_children`: `order_number ASC NULLS
+        LAST`, затем `id` — порядок обхода от замены метода не меняется.
+        """
+        stmt = (
+            select(
+                t_course_parents.c.course_id,
+                t_course_parents.c.order_number,
+                Courses.title,
+            )
+            .join(Courses, Courses.id == t_course_parents.c.course_id)
+            .where(t_course_parents.c.parent_course_id == course_id)
+            .order_by(
+                t_course_parents.c.order_number.asc().nulls_last(),
+                t_course_parents.c.course_id.asc(),
+            )
+        )
+        result = await db.execute(stmt)
+        return [(row[0], row[1], row[2]) for row in result.all()]
 
     async def get_all_children(
         self,
@@ -55,30 +127,30 @@ class CoursesRepository(BaseRepository[Courses]):
         query = text("""
             WITH RECURSIVE course_descendants AS (
                 -- Базовый случай: прямые дети
-                SELECT c.id, c.title, c.access_level, c.description, 
-                       c.created_at, c.is_required, c.course_uid
+                SELECT c.id, c.title, c.access_level, c.description,
+                       c.created_at, c.is_required, c.course_uid, c.is_public_demo
                 FROM courses c
                 INNER JOIN course_parents cp ON c.id = cp.course_id
                 WHERE cp.parent_course_id = :course_id
-                
+
                 UNION ALL
-                
+
                 -- Рекурсивный случай: дети детей
                 SELECT c.id, c.title, c.access_level, c.description,
-                       c.created_at, c.is_required, c.course_uid
+                       c.created_at, c.is_required, c.course_uid, c.is_public_demo
                 FROM courses c
                 INNER JOIN course_parents cp ON c.id = cp.course_id
                 INNER JOIN course_descendants cd ON cp.parent_course_id = cd.id
             )
             SELECT DISTINCT id, title, access_level, description,
-                   created_at, is_required, course_uid
+                   created_at, is_required, course_uid, is_public_demo
             FROM course_descendants
             ORDER BY id
         """)
-        
+
         result = await db.execute(query, {"course_id": course_id})
         rows = result.fetchall()
-        
+
         # Преобразуем строки в объекты Courses
         courses = []
         for row in rows:
@@ -89,10 +161,11 @@ class CoursesRepository(BaseRepository[Courses]):
                 description=row.description,
                 created_at=row.created_at,
                 is_required=row.is_required,
-                course_uid=row.course_uid
+                course_uid=row.course_uid,
+                is_public_demo=row.is_public_demo,
             )
             courses.append(course)
-        
+
         return courses
 
     async def get_root_courses(
@@ -106,6 +179,8 @@ class CoursesRepository(BaseRepository[Courses]):
             .outerjoin(t_course_parents, Courses.id == t_course_parents.c.course_id)
             .where(t_course_parents.c.course_id.is_(None))
             .options(selectinload(Courses.parent_courses))
+            # tsk-996: по id — как давал привычный seq scan; anti-join через хеш его не держит
+            .order_by(Courses.id)
         )
         result = await db.execute(stmt)
         return list(result.scalars().all())
@@ -117,6 +192,7 @@ class CoursesRepository(BaseRepository[Courses]):
         query: str,
         limit: int = 20,
         offset: int = 0,
+        only_active: bool = False,
     ) -> List[Courses]:
         """
         Поиск ТОЛЬКО среди корневых курсов (без родителя) по title/course_uid (ILIKE).
@@ -135,17 +211,23 @@ class CoursesRepository(BaseRepository[Courses]):
             return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
         pattern = f"%{_escape_like(query)}%"
+        conditions = [
+            t_course_parents.c.course_id.is_(None),
+            or_(
+                Courses.title.ilike(pattern, escape="\\"),
+                Courses.course_uid.ilike(pattern, escape="\\"),
+            ),
+        ]
+        # tsk-886: `only_active` — для форм, где курс ВЫБИРАЮТ. Значение по
+        # умолчанию оставлено прежним (искать всё), чтобы поиск «покажи, что у
+        # нас есть» не начал молча прятать выведенные курсы.
+        if only_active:
+            conditions.append(Courses.is_active.is_(True))
         stmt = (
             select(Courses)
             .outerjoin(t_course_parents, Courses.id == t_course_parents.c.course_id)
-            .where(
-                t_course_parents.c.course_id.is_(None),
-                or_(
-                    Courses.title.ilike(pattern, escape="\\"),
-                    Courses.course_uid.ilike(pattern, escape="\\"),
-                ),
-            )
-            .order_by(Courses.title)
+            .where(*conditions)
+            .order_by(Courses.title, Courses.id)  # tsk-996: одноимённые курсы — по id
             .offset(offset)
             .limit(limit)
         )
@@ -156,55 +238,72 @@ class CoursesRepository(BaseRepository[Courses]):
         self,
         db: AsyncSession,
         course_id: int
-    ) -> Optional[Courses]:
+    ) -> Optional[SimpleNamespace]:
         """
         Получить дерево курса с детьми (рекурсивная структура).
-        Возвращает курс с загруженными детьми всех уровней.
-        Построение дерева выполняется в Python после получения всех курсов одним запросом.
+
+        Возвращает узел (обычный объект с атрибутами, читаемыми через
+        `CourseTreeRead.model_validate(..., from_attributes=True)`), а не ORM-объект
+        `Courses`: узлы дерева переиспользуются на разных уровнях вложенности (курс
+        с несколькими родителями), а `child_courses`/`parent_courses` — двусторонний
+        `relationship(back_populates=...)`. Присваивание в него (даже через
+        `object.__setattr__`) не обходит дескриптор SQLAlchemy — он всё равно
+        синхронизирует обратную сторону связи и в async-контексте ленивая подгрузка
+        падает `MissingGreenlet` (tsk-463). Отдельная структура убирает эту связь
+        совсем и заодно даёт полю верное имя `children`, которое ждёт схема
+        `CourseTreeRead` (репозиторий раньше писал в `child_courses`).
         """
-        # Получаем сам курс
+        # Получаем сам курс (BaseRepository.get грузит parent_courses селектом заранее)
         course = await self.get(db, course_id)
         if not course:
             return None
-        
+
         # Получаем всех потомков рекурсивно одним запросом
         all_children = await self.get_all_children(db, course_id)
-        
-        # Создаем словарь для быстрого доступа: parent_id -> список детей
-        children_map: Dict[int, List[Courses]] = {}
-        
-        # Группируем потомков по родителям (теперь у курса может быть несколько родителей)
-        # Получаем все связи родитель-ребенок для всех потомков
+
+        # parent_id -> [child_id, ...] и child_id -> [parent_id, ...] из одного запроса
+        children_ids_map: Dict[int, List[int]] = {}
+        parent_ids_map: Dict[int, List[int]] = {}
         if all_children:
             child_ids = [c.id for c in all_children]
+            # tsk-996: дети узла — в порядке `/children` (`get_children`):
+            # `order_number` (NULL в конце), затем id. Без ORDER BY они шли
+            # в порядке плана (примерно кучи `course_parents`). Ведущий
+            # `parent_course_id` заодно даёт `parent_course_ids` узла по id —
+            # как у `relationship parent_courses`.
             query = text("""
                 SELECT cp.parent_course_id, cp.course_id
                 FROM course_parents cp
                 WHERE cp.course_id = ANY(:child_ids)
+                ORDER BY cp.parent_course_id, cp.order_number ASC NULLS LAST, cp.course_id
             """)
             result = await db.execute(query, {"child_ids": child_ids})
-            parent_child_pairs = result.fetchall()
-            
-            for parent_id, child_id in parent_child_pairs:
-                if parent_id not in children_map:
-                    children_map[parent_id] = []
-                # Находим объект курса-ребенка
-                child_course = next((c for c in all_children if c.id == child_id), None)
-                if child_course:
-                    children_map[parent_id].append(child_course)
-        
-        # Рекурсивно строим дерево
-        # ВАЖНО: используем object.__setattr__ для установки relationship без триггера lazy loading
-        def build_tree(course_obj: Courses) -> Courses:
-            """Рекурсивно строит дерево для курса."""
-            children = children_map.get(course_obj.id, [])
-            # Используем object.__setattr__ для установки атрибута без триггера lazy loading
-            # Это обходит механизм SQLAlchemy для lazy loading в async контексте
-            built_children = [build_tree(child) for child in children]
-            object.__setattr__(course_obj, 'child_courses', built_children)
-            return course_obj
-        
-        return build_tree(course)
+            for parent_id, child_id in result.fetchall():
+                children_ids_map.setdefault(parent_id, []).append(child_id)
+                parent_ids_map.setdefault(child_id, []).append(parent_id)
+
+        by_id: Dict[int, Courses] = {c.id: c for c in all_children}
+
+        def build_node(course_obj: Courses, parent_course_ids: List[int]) -> SimpleNamespace:
+            """Рекурсивно строит узел дерева без обращения к ORM-relationship'ам."""
+            child_ids = children_ids_map.get(course_obj.id, [])
+            return SimpleNamespace(
+                id=course_obj.id,
+                title=course_obj.title,
+                access_level=course_obj.access_level,
+                description=course_obj.description,
+                parent_course_ids=parent_course_ids,
+                created_at=course_obj.created_at,
+                is_required=course_obj.is_required,
+                course_uid=course_obj.course_uid,
+                is_public_demo=course_obj.is_public_demo,
+                children=[
+                    build_node(by_id[child_id], parent_ids_map.get(child_id, []))
+                    for child_id in child_ids
+                ],
+            )
+
+        return build_node(course, course.parent_course_ids)
     
     async def set_parent_courses(
         self,
@@ -308,6 +407,8 @@ class CoursesRepository(BaseRepository[Courses]):
         if values:
             await db.execute(t_course_parents.insert().values(values))
 
+        # tsk-662: иерархия изменилась — кеш обхода этой сессии больше не верен.
+        invalidate_course_tree_cache(db)
         await db.commit()
     
     async def update_course_parent_order(
@@ -334,6 +435,8 @@ class CoursesRepository(BaseRepository[Courses]):
             .values(order_number=order_number)
         )
         await db.execute(stmt)
+        # tsk-662: порядок подкурсов изменился — обход этой сессии пересчитать.
+        invalidate_course_tree_cache(db)
         await db.commit()
 
     async def filter_existing_ids(

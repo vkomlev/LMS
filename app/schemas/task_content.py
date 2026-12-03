@@ -22,7 +22,15 @@ COMMENT_TASK_TYPES: tuple[str, ...] = ("SA_COM", "TBL_COM")
 
 # Типы, чьи ответы проходят через очередь ручной проверки преподавателя
 # (обязательную при manual_review_required, опциональную — вторичным просмотром).
-MANUAL_REVIEW_TASK_TYPES: tuple[str, ...] = ("SA_COM", "TBL_COM", "TA")
+# 'SA' добавлен 2026-07-27 (прод-инцидент): checking_service обрабатывает SA и
+# SA_COM идентично при manual_review_required=true (is_correct=NULL для обоих),
+# но эта константа гейтит claim_review_by_id (прямой claim по id) и pending_review
+# в manual_progress_service.py — без SA учитель не мог открыть работу по клику из
+# уже исправленной очереди (см. teacher_queue_service.MANDATORY_REVIEW_TEMPLATE,
+# коммит 3f225bc). manual_progress_service.py требует ОТДЕЛЬНОЙ проверки
+# manual_review_required для SA/SA_COM/TBL_COM (см. комментарий там) — эта
+# константа сама по себе НЕ гарантирует обязательность, только тип.
+MANUAL_REVIEW_TASK_TYPES: tuple[str, ...] = ("SA", "SA_COM", "TBL_COM", "TA")
 
 # Типы с табличным ответом (tsk-366): значения разделены пробельными символами —
 # ячейки в ряду пробелом, ряды переводом строки.
@@ -237,6 +245,19 @@ class TaskContent(BaseModel):
     course_uid: Optional[str] = Field(
         default=None,
         description="Внешний код курса (courses.course_uid), используется для импорта.",
+    )
+
+    multiline_answer: bool = Field(
+        default=False,
+        description=(
+            "tsk-412: поле «Ответ» (SA) должно быть многострочным textarea, а не "
+            "однострочным input. Нужно, когда ответ — не короткая фраза/число, а "
+            "программа/текст с переводами строк: однострочный input физически не "
+            "может принять `\\n` (браузер удаляет переводы строк из value —"
+            " см. WHATWG value sanitization algorithm для text-контролов), и без "
+            "этого флага такой ответ был бы молча искалечен ещё до отправки на "
+            "сервер. Для SA_COM это не нужно — там поле «Ответ» уже textarea."
+        ),
     )
 
     hints_text: List[str] = Field(

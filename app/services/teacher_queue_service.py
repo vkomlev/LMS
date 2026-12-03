@@ -14,13 +14,22 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.audit_context import set_audit_actor
+from app.utils.name_search import name_match_sql
 from app.schemas.task_content import MANUAL_REVIEW_TASK_TYPES
+# tsk-575: файл вложения мог быть утрачен дефектом хранения — преподавателю
+# отдаём работу с пометкой, а не с рабочей на вид ссылкой в никуда.
+from app.services import feedback_draft_service, inbox_service, review_sla
+from app.services import notification_names
+from app.services.attempt_attachments import mark_missing_one
+from app.services.help_sla import help_overdue_sql
 from app.utils.task_title import humanize_task_title
 
 logger = logging.getLogger(__name__)
@@ -115,36 +124,116 @@ REVIEW_ACL_SQL = f"""
 # claim-next — `is_correct IS TRUE` (Y-6/tsk-210). Множества не пересекались:
 # работу из обязательного списка невозможно было взять в работу, и наоборот.
 #
-# Ось «обязательная / опциональная» — это `manual_review_required` (SA_COM) и
+# Ось «обязательная / опциональная» — это `manual_review_required` (SA/SA_COM) и
 # тип TA, а НЕ `is_correct`:
 #   - TA — всегда ручная (рубрики), submit ставит optimistic-PASSED is_correct=TRUE;
-#   - SA_COM с manual_review_required=true — авто-чек намеренно не выносит вердикт
-#     (is_correct=NULL, см. tsk-230 `_check_short_answer`);
-#   - SA_COM с manual_review_required=false — авто-проверена, очередь опциональная
+#   - SA/SA_COM с manual_review_required=true — авто-чек намеренно не выносит вердикт
+#     (is_correct=NULL, см. tsk-230 `_check_short_answer` — обрабатывает SA и SA_COM
+#     ОДИНАКОВО по этому флагу, `checking_service.py:107`). До прод-инцидента
+#     (диагностика 2026-07-26, задание 5832) здесь стоял только 'SA_COM','TBL_COM' —
+#     обычный SA с manual_review_required=true (пустой accepted_answers, чисто ручная
+#     проверка короткого ответа) навсегда зависал «На проверке» у ученика, но НИКОГДА
+#     не попадал в очередь ни одного преподавателя — checking_service ставил
+#     is_correct=NULL identично SA_COM, а этот предикат SA не пускал.
+#   - SA/SA_COM с manual_review_required=false — авто-проверена, очередь опциональная
 #     (review_kind=optional). Сюда же попадают честно-заваленные (is_correct=false),
 #     которые tsk-210 не хотел показывать как обязательные — теперь их отсекает
 #     сама ось mrr, без хрупкой опоры на is_correct.
 #   - TBL_COM (tsk-366) — табличный ответ, заведён по образцу SA_COM: та же ось
 #     обязательности, та же вторичная проверка.
+#
+# tsk-396: единственное исключение из «оси без опоры на is_correct» — гибридный
+# режим (`partial_auto_check`). Там авто-сверка формализуемой части ВЫНОСИТ
+# законченный вердикт: числа не сошлись → `is_correct=FALSE`, ученик пересдаёт
+# сам, и преподавателю такую работу не показываем (решение оператора — очередь
+# не должна наполняться заведомо неверными расчётами). Опора на `is_correct`
+# ограничена этим режимом: вне него ось остаётся task-level, как требует tsk-247.
+# Обратная сторона того же решения: присутствие работы в очереди при
+# `partial_auto_check=true` САМО означает «числа сверены автоматически» — это и
+# есть подсказка преподавателю, отдельной колонки под неё не нужно.
 MANDATORY_REVIEW_TEMPLATE = """
     ({tasks}.task_content->>'type' = 'TA'
-     OR ({tasks}.task_content->>'type' IN ('SA_COM','TBL_COM')
-         AND COALESCE(({tasks}.solution_rules->>'manual_review_required')::boolean, false) IS TRUE))
+     OR ({tasks}.task_content->>'type' IN ('SA','SA_COM','TBL_COM')
+         AND COALESCE(({tasks}.solution_rules->>'manual_review_required')::boolean, false) IS TRUE
+         AND NOT (
+             COALESCE(({tasks}.solution_rules->>'partial_auto_check')::boolean, false) IS TRUE
+             AND {results}.is_correct IS FALSE
+         )))
 """
 
 
-def mandatory_review_sql(tasks_alias: str = "t") -> str:
+def mandatory_review_sql(tasks_alias: str = "t", results_alias: str = "tr") -> str:
     """SQL-фрагмент «работа требует обязательной ручной проверки».
 
     :param tasks_alias: алиас таблицы `tasks` в вызывающем запросе ('t' в
         claim-next, 'tasks' в SQLAlchemy-select списка). User-input сюда не
         попадает — только литералы из закрытого набора call-sites.
+    :param results_alias: алиас таблицы `task_results` ('tr' в raw-SQL,
+        'task_results' в SQLAlchemy-select). Нужен гибридному режиму (tsk-396):
+        предикат смотрит на вердикт КОНКРЕТНОЙ работы, а не только на задание.
     """
-    return MANDATORY_REVIEW_TEMPLATE.format(tasks=tasks_alias)  # nosec B608
+    return MANDATORY_REVIEW_TEMPLATE.format(  # nosec B608
+        tasks=tasks_alias, results=results_alias
+    )
+
+
+# ─── tsk-372: единый предикат «опциональной проверки» ────────────────────────
+# Комплементарен MANDATORY_REVIEW_TEMPLATE по ТОЙ ЖЕ оси (mrr) и на ТОМ ЖЕ
+# наборе типов ('SA','SA_COM','TBL_COM') — авто-проверенные ответы
+# (manual_review_required=false), вердикт уже вынес авто-чек, преподаватель
+# смотрит по желанию (включая честно-заваленные, is_correct=false). TA сюда
+# никогда не попадает — как и у mandatory, TA обрабатывается отдельной веткой
+# (`_check_text_answer` не выносит авто-вердикт в принципе, "опционального"
+# состояния для него не существует).
+#
+# tsk-372 follow-up (2026-08-02, живая находка оператора): изначально (введено
+# в tsk-230 для `GET /task-results/by-pending-review?review_kind=optional`,
+# бот) предикат содержал только ('SA_COM','TBL_COM') — обычный `SA` не входил.
+# Прод-проверка (read-only) показала: 1495 активных заданий типа SA, из них
+# 419 уже сданных непроверенных ответов (checked_at IS NULL) были НЕВИДИМЫ
+# преподавателю ни в mandatory (mrr=false), ни в старом optional (тип не
+# входил в список) — ни в одном режиме портала/бота. Симптом ровно как у
+# tsk-247 (SA не пускало в mandatory), только для optional-стороны оси.
+# Добавление 'SA' сюда закрывает разрыв симметрично.
+OPTIONAL_REVIEW_TEMPLATE = """
+    ({tasks}.task_content->>'type' IN ('SA','SA_COM','TBL_COM')
+     AND COALESCE(({tasks}.solution_rules->>'manual_review_required')::boolean, false) IS FALSE)
+"""
+
+
+def optional_review_sql(tasks_alias: str = "t") -> str:
+    """SQL-фрагмент «работа доступна для ОПЦИОНАЛЬНОГО просмотра» (tsk-230/372).
+
+    :param tasks_alias: алиас таблицы `tasks` в вызывающем запросе. User-input
+        сюда не попадает — только литералы из закрытого набора call-sites.
+    """
+    return OPTIONAL_REVIEW_TEMPLATE.format(tasks=tasks_alias)  # nosec B608
 
 
 def _token() -> str:
     return secrets.token_hex(32)
+
+
+def _aware(value: Any) -> Optional[datetime]:
+    """Привести дату из сырого SQL к timezone-aware для сравнения с now().
+
+    Правило проекта (`.claude/CLAUDE.md`, Date/Time Safety): значение из
+    `text(...)` сравнивается только после нормализации. Колонка
+    `claim_expires_at` объявлена `timestamptz` и драйвер отдаёт aware-значение,
+    но опора на это делает сравнение хрупким — смена типа колонки или отдача
+    строки уронила бы захват заявок с TypeError прямо на боевом пути.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return None
 
 
 async def claim_next_help_request(
@@ -184,6 +273,8 @@ async def claim_next_help_request(
         type_cond = "AND hr.request_type = 'manual_help'"
     elif request_type == "blocked_limit":
         type_cond = "AND hr.request_type = 'blocked_limit'"
+    elif request_type == "individual_review":
+        type_cond = "AND hr.request_type = 'individual_review'"
     course_cond = "AND hr.course_id = :course_id" if course_id is not None else ""
     params: dict[str, Any] = {"teacher_id": teacher_id}
     if course_id is not None:
@@ -206,7 +297,7 @@ async def claim_next_help_request(
                   AND {HELP_REQUESTS_ACL_SQL}
                   {type_cond}
                   {course_cond}
-                ORDER BY hr.priority ASC, hr.due_at ASC NULLS LAST, hr.created_at ASC
+                ORDER BY hr.priority ASC, hr.due_at ASC NULLS LAST, hr.created_at ASC, hr.id ASC
                 LIMIT 1
                 FOR UPDATE OF hr SKIP LOCKED
             )
@@ -215,8 +306,9 @@ async def claim_next_help_request(
             FROM cand
             WHERE hr.id = cand.id
             RETURNING hr.id, hr.status, hr.request_type, hr.student_id, hr.task_id, hr.course_id,
-                      hr.created_at, hr.priority, hr.due_at
-        """),
+                      hr.created_at, hr.priority, hr.due_at, hr.material_id,
+                      {help_overdue_sql('hr')} AS is_overdue
+        """),  # nosec B608 — фрагменты из закрытого набора литералов
         params,
     )
     row = r.fetchone()
@@ -229,13 +321,15 @@ async def claim_next_help_request(
         return (None, None, None)
 
     due_at = row[8] if len(row) > 8 else None
-    is_overdue = due_at is not None and due_at < now
+    # tsk-995: просрочка — общий предикат `help_overdue_sql` (как в списке).
+    is_overdue = bool(row[10]) if len(row) > 10 else False
     item = {
         "request_id": row[0],
         "status": row[1],
         "request_type": row[2],
         "student_id": row[3],
         "task_id": row[4],
+        "material_id": row[9] if len(row) > 9 else None,
         "course_id": row[5],
         "created_at": row[6],
         "priority": row[7] if len(row) > 7 else 100,
@@ -295,6 +389,248 @@ async def release_help_request_claim(
         {"id": request_id},
     )
     return (True, None)
+
+
+# ─── tsk-592: захват КОНКРЕТНОЙ заявки (преподаватель открыл её из списка) ───
+# `claim_next_help_request` ставит отметку только на пути «взять следующую».
+# Преподаватель, открывший заявку из списка, до tsk-592 не отмечался нигде —
+# и второй преподаватель не видел, что заявка уже в работе. Прод-факт: из 49
+# заявок с ответами по 4 отвечали РАЗНЫЕ преподаватели (read-only аудит
+# 2026-08-19). Логика — зеркало `claim_review_by_id` для очереди проверок.
+
+
+class HelpClaimError(Exception):
+    """Базовая ошибка захвата конкретной заявки помощи (tsk-592)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class HelpClaimNotFoundError(HelpClaimError):
+    """404: заявки нет."""
+
+    def __init__(self) -> None:
+        super().__init__("not_found", "Заявка не найдена")
+
+
+class HelpClaimForbiddenError(HelpClaimError):
+    """403: заявка вне зоны ответственности преподавателя (ACL)."""
+
+    def __init__(self) -> None:
+        super().__init__("forbidden", "Заявка вне вашей зоны ответственности")
+
+
+class HelpClaimConflictError(HelpClaimError):
+    """409: заявка закрыта или уже в работе у другого преподавателя.
+
+    Несёт «кто и до какого времени» — интерфейсу нужно показать не голый
+    отказ, а «в работе у Иванова, до 14:35», иначе преподаватель не понимает,
+    сколько ждать и у кого спросить.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        claimed_by: Optional[int] = None,
+        claimed_by_name: Optional[str] = None,
+        claim_expires_at: Optional[datetime] = None,
+    ) -> None:
+        super().__init__("conflict", message)
+        self.claimed_by = claimed_by
+        self.claimed_by_name = claimed_by_name
+        self.claim_expires_at = claim_expires_at
+
+
+async def claim_help_request_by_id(
+    db: AsyncSession,
+    *,
+    request_id: int,
+    teacher_id: int,
+    ttl_sec: int = 300,
+    takeover: bool = False,
+) -> Tuple[dict, str, datetime, Optional[dict]]:
+    """Захватить КОНКРЕТНУЮ заявку помощи (tsk-592, открытие карточки).
+
+    Повторный вызов тем же преподавателем ПРОДЛЕВАЕТ захват (клиент зовёт его
+    при каждом открытии/обновлении карточки) — конфликта с самим собой нет.
+    Просроченный чужой захват считается свободным: `claim_expires_at` и есть
+    защита от «вечно занятых» заявок, если клиент не позвал release.
+
+    :param ttl_sec: срок захвата. По умолчанию 5 минут — карточку читают и
+        пишут ответ дольше, чем берут кейс из очереди (там 120 с).
+    :param takeover: True — перехватить действующий чужой захват (мягкая
+        блокировка: другой преподаватель может «всё равно взять»). Вызывающая
+        сторона обязана записать перехват в аудит.
+    :returns: (item, lock_token, lock_expires_at, previous_claim). Последнее —
+        не None только при состоявшемся перехвате: {"teacher_id", "teacher_name",
+        "expires_at"} прежнего владельца, для аудита и сообщения.
+    :raises HelpClaimNotFoundError: заявки нет.
+    :raises HelpClaimForbiddenError: заявка вне ACL преподавателя.
+    :raises HelpClaimConflictError: заявка закрыта либо занята другим (без takeover).
+    """
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(seconds=ttl_sec)
+    token = _token()
+
+    # Диагностика до записи: разводим 404 / 403 / 409 явными причинами — тот же
+    # принцип, что в claim_review_by_id (иначе клиент покажет «конфликт» там,
+    # где на деле нет доступа).
+    r = await db.execute(
+        text(f"""
+            SELECT hr.status, hr.claimed_by, hr.claim_expires_at,
+                   u.full_name AS claimed_by_name,
+                   {HELP_REQUESTS_ACL_SQL} AS acl_ok
+            FROM help_requests hr
+            LEFT JOIN users u ON u.id = hr.claimed_by
+            WHERE hr.id = :request_id
+        """),  # nosec B608 — HELP_REQUESTS_ACL_SQL собран из литералов модуля
+        {"request_id": request_id, "teacher_id": teacher_id},
+    )
+    row = r.fetchone()
+    if row is None:
+        raise HelpClaimNotFoundError()
+    hr_status, claim_expires_raw, claimed_by_name, acl_ok = row[0], row[2], row[3], row[4]
+    claimed_by = row[1]
+    claim_expires_at = _aware(claim_expires_raw)
+    if not acl_ok:
+        raise HelpClaimForbiddenError()
+    if hr_status != "open":
+        raise HelpClaimConflictError("Заявка уже закрыта")
+
+    claim_active = (
+        claimed_by is not None
+        and claimed_by != teacher_id
+        and claim_expires_at is not None
+        and claim_expires_at >= now
+    )
+    if claim_active and not takeover:
+        raise HelpClaimConflictError(
+            "Заявка уже в работе у другого преподавателя",
+            claimed_by=claimed_by,
+            claimed_by_name=claimed_by_name,
+            claim_expires_at=claim_expires_at,
+        )
+
+    # Атомарный захват: условие в WHERE повторяет проверки выше — между SELECT
+    # и UPDATE заявку мог забрать другой преподаватель.
+    free_cond = "" if takeover else (
+        "AND (hr.claim_expires_at IS NULL"
+        " OR hr.claim_expires_at < :now_ts"
+        " OR hr.claimed_by = :teacher_id)"
+    )
+    r2 = await db.execute(
+        text(f"""
+            UPDATE help_requests hr
+            SET claimed_by = :teacher_id, claim_token = :token,
+                claim_expires_at = :expires_at
+            WHERE hr.id = :request_id
+              AND hr.status = 'open'
+              {free_cond}
+            RETURNING hr.id, hr.status, hr.request_type, hr.student_id, hr.task_id,
+                      hr.course_id, hr.created_at, hr.priority, hr.due_at, hr.material_id,
+                      {help_overdue_sql('hr')} AS is_overdue
+        """),  # nosec B608 — free_cond/help_overdue_sql из закрытого набора литералов
+        {
+            "request_id": request_id,
+            "teacher_id": teacher_id,
+            "token": token,
+            "expires_at": expires_at,
+            "now_ts": now,
+        },
+    )
+    urow = r2.fetchone()
+    if urow is None:
+        logger.info(
+            "help_claim_by_id conflict request_id=%s teacher_id=%s claimed_by=%s expires=%s",
+            request_id, teacher_id, claimed_by, claim_expires_at,
+        )
+        raise HelpClaimConflictError(
+            "Заявку уже взял другой преподаватель",
+            claimed_by=claimed_by,
+            claimed_by_name=claimed_by_name,
+            claim_expires_at=claim_expires_at,
+        )
+
+    due_at = _aware(urow[8])
+    item = {
+        "request_id": urow[0],
+        "status": urow[1],
+        "request_type": urow[2],
+        "student_id": urow[3],
+        "task_id": urow[4],
+        "material_id": urow[9] if len(urow) > 9 else None,
+        "course_id": urow[5],
+        "created_at": urow[6],
+        "priority": urow[7] if urow[7] is not None else 100,
+        "due_at": due_at,
+        "is_overdue": bool(urow[10]) if len(urow) > 10 else False,
+    }
+    previous_claim = (
+        {
+            "teacher_id": claimed_by,
+            "teacher_name": claimed_by_name,
+            "expires_at": claim_expires_at,
+        }
+        if claim_active
+        else None
+    )
+    return (item, token, expires_at, previous_claim)
+
+
+async def notify_owner_about_takeover(
+    db: AsyncSession,
+    *,
+    request_id: int,
+    previous_teacher_id: int,
+    new_teacher_id: int,
+) -> None:
+    """Сказать прежнему владельцу заявки, что её взял другой преподаватель.
+
+    tsk-637: перехват молчал. Человек узнавал о нём, когда его ответ упирался в
+    отказ, — то есть уже написав ответ. Сообщение приходит в тот же список
+    уведомлений, где преподаватель видит новые заявки, и ведёт на саму заявку:
+    договориться, кто отвечает, можно только зная, что заявку забрали.
+
+    Не коммитит — вызывающая сторона отвечает за транзакцию (перехват, аудит и
+    уведомление обязаны быть одним событием: уведомление о перехвате, который
+    откатился, хуже молчания).
+    """
+    row = (
+        await db.execute(
+            text("SELECT full_name FROM users WHERE id = :tid"),
+            {"tid": int(new_teacher_id)},
+        )
+    ).fetchone()
+    new_name = (row[0] if row else None) or await notification_names.user_display_name(
+        db, int(new_teacher_id), fallback=notification_names.TEACHER_FALLBACK
+    )  # tsk-1338: без номера — email или «Преподаватель»
+
+    await inbox_service.create_for_user(
+        db,
+        user_id=int(previous_teacher_id),
+        kind="help_request_taken_over",
+        title="Заявку взял другой преподаватель",
+        content=(
+            f"Заявку №{request_id} взял {new_name}. Отвечать по ней теперь ему — "
+            "ваш ответ система не примет. Если вы уже начали отвечать, "
+            "договоритесь, кто заканчивает."
+        ),
+        payload={
+            "request_id": int(request_id),
+            "taken_over_by": int(new_teacher_id),
+            "taken_over_by_name": new_name,
+        },
+        created_by=int(new_teacher_id),
+    )
+    logger.info(
+        "help_request_takeover_notified request_id=%s from_teacher=%s to_teacher=%s",
+        request_id,
+        previous_teacher_id,
+        new_teacher_id,
+    )
 
 
 async def claim_next_review(
@@ -361,7 +697,7 @@ async def claim_next_review(
                   AND {REVIEW_ACL_SQL}
                   {course_cond}
                   {user_cond}
-                ORDER BY tr.submitted_at ASC
+                ORDER BY tr.submitted_at ASC, tr.id ASC
                 LIMIT 1
                 FOR UPDATE OF tr SKIP LOCKED
             )
@@ -369,7 +705,7 @@ async def claim_next_review(
             SET review_claimed_by = :teacher_id, review_claim_token = :token, review_claim_expires_at = :expires_at
             FROM cand
             WHERE tr.id = cand.id
-            RETURNING tr.id, tr.task_id, tr.user_id, tr.score, tr.submitted_at, tr.max_score, tr.is_correct, tr.answer_json, tr.attempt_id
+            RETURNING tr.id, tr.task_id, tr.user_id, tr.score, tr.submitted_at, tr.max_score, tr.is_correct, tr.answer_json, tr.attempt_id, tr.code_review
         """),  # nosec B608 — REVIEW_ACL_SQL/course_cond/user_cond из закрытого набора литералов
         params,
     )
@@ -382,7 +718,7 @@ async def claim_next_review(
                 _idempotency_cache[cache_key] = (None, None, None, cache_until)
         return (None, None, None)
 
-    result_id, task_id, user_id_val, score, submitted_at, max_score, is_correct, answer_json, attempt_id_val = row
+    result_id, task_id, user_id_val, score, submitted_at, max_score, is_correct, answer_json, attempt_id_val, code_review = row
     # Догрузить task title и user name для ответа
     r2 = await db.execute(
         text("""
@@ -416,11 +752,16 @@ async def claim_next_review(
         "submitted_at": submitted_at,
         "max_score": max_score,
         "is_correct": is_correct,
-        "answer_json": answer_json,
+        "answer_json": await mark_missing_one(answer_json),
         "task_title": task_title,
         "user_name": user_name,
         "course_id": course_id_val,
         "attempt_id": attempt_id_val,
+        # tsk-302 этап 0: машинная оценка работы для экрана проверки. Без неё
+        # преподаватель не видел отчёт вовсе — он писался в БД и никуда не отдавался.
+        "code_review": code_review,
+        # tsk-990: черновик развивающего отзыва — по открытию, без сети.
+        "feedback_draft": feedback_draft_service.draft_for_review(code_review),
     }
     if idempotency_key:
         cache_until = expires_at + timedelta(seconds=_IDEM_SUCCESS_BUFFER_SEC)
@@ -513,6 +854,37 @@ class ClaimForbiddenError(GradeError):
         super().__init__("forbidden", "Работа вне вашей зоны ответственности")
 
 
+_SCHOOL_TZ = ZoneInfo("Europe/Moscow")
+
+
+async def _review_holder_message(db: AsyncSession, result_id: int) -> str:
+    """Текст 409 «работу держит коллега»: кто и до скольки (tsk-1098, tsk-663).
+
+    Держателя читаем заново, а не из диагностического SELECT: между ним и
+    неудачным UPDATE работу мог перехватить другой человек. Время — в поясе
+    школы (МСК), как на экранах кабинета. Если прочитать не вышло (захват
+    как раз истёк) — прежняя безымянная фраза.
+    """
+    r = await db.execute(
+        text("""
+            SELECT u.full_name, tr.review_claim_expires_at
+            FROM task_results tr
+            LEFT JOIN users u ON u.id = tr.review_claimed_by
+            WHERE tr.id = :result_id AND tr.review_claimed_by IS NOT NULL
+        """),
+        {"result_id": result_id},
+    )
+    row = r.fetchone()
+    if row is None:
+        return "Работу уже проверяет другой преподаватель"
+    name, expires = row
+    who = (name or "").strip() or "другой преподаватель"
+    if expires is None:
+        return f"Работу уже проверяет {who}"
+    until = expires.astimezone(_SCHOOL_TZ).strftime("%H:%M")
+    return f"Работу уже проверяет {who} — освободится не позже {until} (МСК)"
+
+
 async def claim_review_by_id(
     db: AsyncSession,
     *,
@@ -579,7 +951,8 @@ async def claim_review_by_id(
                    OR tr.review_claimed_by = :teacher_id)
             RETURNING tr.id, tr.task_id, tr.user_id, tr.score, tr.submitted_at,
                       tr.max_score, tr.is_correct, tr.answer_json, t.external_uid, t.course_id,
-                      tr.attempt_id, t.task_content->>'title', t.task_content->>'stem'
+                      tr.attempt_id, t.task_content->>'title', t.task_content->>'stem',
+                      tr.code_review
         """),
         {
             "result_id": result_id,
@@ -595,12 +968,12 @@ async def claim_review_by_id(
             "claim_by_id conflict result_id=%s teacher_id=%s claimed_by=%s expires=%s",
             result_id, teacher_id, claimed_by, claim_expires_at,
         )
-        raise GradeConflictError("Работу уже проверяет другой преподаватель")
+        raise GradeConflictError(await _review_holder_message(db, result_id))
 
     (
         rid, task_id, user_id_val, score, submitted_at,
         max_score, is_correct, answer_json, task_external_uid, course_id_val, attempt_id_val,
-        task_title_raw, task_stem,
+        task_title_raw, task_stem, code_review,
     ) = urow
     # tsk-298 follow-up: человекочитаемый заголовок вместо сырого external_uid.
     task_title = humanize_task_title(task_id, task_title_raw, task_stem, task_external_uid)
@@ -616,11 +989,15 @@ async def claim_review_by_id(
         "submitted_at": submitted_at,
         "max_score": max_score,
         "is_correct": is_correct,
-        "answer_json": answer_json,
+        "answer_json": await mark_missing_one(answer_json),
         "task_title": task_title,
         "user_name": urow2[0] if urow2 else None,
         "course_id": course_id_val,
         "attempt_id": attempt_id_val,
+        # tsk-302 этап 0: см. комментарий в claim_next — тот же контракт.
+        "code_review": code_review,
+        # tsk-990: черновик развивающего отзыва — по открытию, без сети.
+        "feedback_draft": feedback_draft_service.draft_for_review(code_review),
     }
     return (item, token, expires_at)
 
@@ -633,6 +1010,7 @@ async def grade_review(
     lock_token: str,
     score: int,
     comment: Optional[str],
+    feedback: Optional[dict] = None,
 ) -> dict:
     """Атомарно оценить task_result (Phase Y-4 → Y-6 derived).
 
@@ -653,8 +1031,14 @@ async def grade_review(
     SA_COM/TA даже до grade.
 
     Возвращает dict с полями для caller'а: result_id, task_id, user_id,
-    user_email, score, max_score, is_correct, comment, task_title.
+    user_email, score, max_score, is_correct, previous_score,
+    previous_is_correct, comment, task_title.
     Caller отвечает за inbox INSERT, audit, email scheduling, commit.
+
+    tsk-803: `previous_score`/`previous_is_correct` — состояние ДО оценки, без
+    них правку нельзя ни объяснить ученику, ни откатить. Отдельно от этого
+    функция проставляет `app.audit_actor` для БД-триггера
+    `trg_task_result_audit_update` (журнал `task_result_audit`).
     """
     from app.core.config import Settings as _SettingsCls
     _settings = _SettingsCls()
@@ -726,6 +1110,12 @@ async def grade_review(
     pass_ratio = float(_settings.review_pass_threshold_ratio)
     is_correct: bool = (float(score) / float(effective_max)) >= pass_ratio
 
+    # tsk-803: назвать источник правки БД-триггеру `trg_task_result_audit_update`
+    # (иначе `changed_by` останется NULL и штатная оценка через кабинет будет в
+    # журнале неотличима от прямого SQL). Ставится ПЕРЕД UPDATE: set_config
+    # с is_local=true живёт только до конца текущей транзакции.
+    await set_audit_actor(db, f"user:{teacher_id}")
+
     # Обновляем metrics.comment поверх существующих metrics (jsonb_set безопасен
     # для NULL через coalesce). comment может быть NULL — храним как JSON null.
     # Защита от legacy/тестовых данных, где metrics не-object (например, list).
@@ -735,6 +1125,9 @@ async def grade_review(
     elif "comment" in metrics_dict:
         # Явно стираем старый comment если новый — None
         metrics_dict.pop("comment", None)
+    # tsk-990: структура отзыва — для замера эффекта черновика.
+    if feedback is not None:
+        metrics_dict["feedback"] = feedback
 
     await db.execute(
         text(
@@ -788,6 +1181,15 @@ async def grade_review(
         "score": score,
         "max_score": effective_max,
         "is_correct": is_correct,
+        # tsk-803: значения ДО оценки. До Y-6 caller подставлял в уведомление
+        # ученику жёсткий previous_score=None, и «что было» не сохранялось
+        # нигде — ни в inbox, ни в audit_event. Балл здесь не нулевой и не
+        # выдуманный: на submit проставляется optimistic-PASSED (Stage 1),
+        # поэтому у работы есть предыдущее состояние ещё до преподавателя.
+        "previous_score": int(_score) if _score is not None else None,
+        "previous_is_correct": (
+            bool(_existing_is_correct) if _existing_is_correct is not None else None
+        ),
         "comment": comment,
         "task_title": task_title,
         "course_id": course_id,
@@ -889,6 +1291,9 @@ async def regrade_review(
     elif "comment" in metrics_dict:
         metrics_dict.pop("comment", None)
 
+    # tsk-803: тот же источник правки для БД-триггера, что и в grade_review.
+    await set_audit_actor(db, f"user:{actor_user_id}")
+
     await db.execute(
         text(
             "UPDATE task_results SET "
@@ -987,6 +1392,12 @@ async def list_pending_reviews(
     teacher_id: int,
     *,
     course_id: Optional[int] = None,
+    review_kind: str = "mandatory",
+    has_evidence: Optional[bool] = None,
+    user_id: Optional[int] = None,
+    student_name: Optional[str] = None,
+    submitted_from: Optional[date] = None,
+    submitted_to: Optional[date] = None,
     limit: int = 50,
     offset: int = 0,
 ) -> Tuple[list[dict], int]:
@@ -999,8 +1410,41 @@ async def list_pending_reviews(
     приходит при claim конкретной работы). `is_claimed` помечает работу, уже
     взятую кем-то на проверку (действующий lock), — для UI.
 
+    tsk-372: `review_kind` открывает то же деление очереди на портале, что уже
+    работает в ТГ-боте (`GET /task-results/by-pending-review?review_kind=...`,
+    tsk-230) — параметр аддитивный, default `mandatory` полностью совпадает с
+    поведением до tsk-372.
+
+    tsk-372 follow-up: `has_evidence` — есть ли в ответе комментарий
+    (`response.comment`, там же и код для программистских заданий) или
+    вложение (`response.meta.attachments`). Item несёт это же как поле
+    `has_evidence` (для бейджа на карточке), фильтр — опциональное сужение
+    поверх него: преподаватель выборочно находит сдачи с реальным материалом
+    (код/файл/фото), а не просто короткий текстовый ответ — задел под будущую
+    ИИ-проверку кода (оператор, 2026-08-02).
+
     :param teacher_id: ID преподавателя (ACL-scope через REVIEW_ACL_SQL).
     :param course_id: опциональный фильтр по курсу.
+    :param review_kind: `mandatory` (default) — TA либо SA/SA_COM/TBL_COM с
+        `manual_review_required=true` (как раньше); `optional` — авто-проверенные
+        SA/SA_COM/TBL_COM (`manual_review_required=false`, `is_correct` задан),
+        включая честно-заваленные; `all` — объединение обеих очередей. Захват
+        (`claim`) для optional-работ идёт по result_id (`claim_review_by_id`) —
+        `claim_next_review`/счётчик-бейдж по-прежнему видят только mandatory.
+    :param has_evidence: `None` (default) — без фильтра; `True`/`False` —
+        только работы с/без комментария или вложения.
+    :param user_id: точный фильтр по ученику (тот же паттерн, что `user_id` в
+        `claim_next_review`).
+    :param student_name: фильтр по имени ученика (`ILIKE '%...%'` по
+        `full_name`, регистронезависимо) — для UI, где ID ученика неизвестен.
+        Можно комбинировать с `user_id` (оба условия — AND), хотя обычно
+        используется один из двух (tsk-539).
+    :param submitted_from: нижняя граница `submitted_at` (включительно, по
+        дате — весь день `submitted_from` входит).
+    :param submitted_to: верхняя граница `submitted_at` (включительно, по
+        дате — весь день `submitted_to` входит). Валидация
+        `submitted_to < submitted_from` — на вызывающей стороне (endpoint),
+        как и в `marketer_payments.py`.
     :param limit: размер страницы.
     :param offset: смещение.
     :returns: (items, total) — total игнорирует limit/offset.
@@ -1011,11 +1455,86 @@ async def list_pending_reviews(
     if course_id is not None:
         params["course_id"] = course_id
 
+    # tsk-539: фильтр по ученику — user_id (точный, симметрично claim_next_review)
+    # и/или student_name (ILIKE по full_name — для UI, где id ученика неизвестен).
+    user_id_cond = ""
+    if user_id is not None:
+        user_id_cond = "AND tr.user_id = :user_id"
+        params["user_id"] = user_id
+    student_name_cond = ""
+    if student_name:
+        # tsk-1123: общее правило поиска людей (слова через AND, ё = е,
+        # экранирование % и _ — раньше здесь его не было).
+        name_sql, name_params = name_match_sql("u.full_name", student_name, "student_name")
+        student_name_cond = f"AND {name_sql}"
+        params.update(name_params)
+
+    # tsk-539: фильтр по датам сдачи — по дню (включительно), не по timestamp:
+    # submitted_to переводим в exclusive-верхнюю границу (+1 день) в Python,
+    # а не через SQL INTERVAL, чтобы не зависеть от часового пояса сессии БД.
+    date_cond = ""
+    if submitted_from is not None:
+        date_cond += "AND tr.submitted_at >= :submitted_from "
+        params["submitted_from"] = datetime.combine(submitted_from, datetime.min.time(), tzinfo=timezone.utc)
+    if submitted_to is not None:
+        date_cond += "AND tr.submitted_at < :submitted_to_excl "
+        params["submitted_to_excl"] = datetime.combine(
+            submitted_to + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc
+        )
+
+    # tsk-992: сдача повтора авто-проверена и преподавателю на просмотр не
+    # выносится (в обязательную очередь она не попадает по типу задания).
+    from app.services.learning_gaps_service import learning_path_results_filter
+
+    retrieval_off = learning_path_results_filter("tr")
+    if review_kind == "optional":
+        kind_sql = (
+            f"({optional_review_sql('t')} AND tr.is_correct IS NOT NULL "
+            f"AND {retrieval_off})"
+        )
+    elif review_kind == "all":
+        kind_sql = (
+            f"({mandatory_review_sql('t')} "
+            f"OR ({optional_review_sql('t')} AND tr.is_correct IS NOT NULL "
+            f"AND {retrieval_off}))"
+        )
+    else:
+        kind_sql = mandatory_review_sql('t')
+
+    # tsk-372 follow-up: "есть материал" — непустой response.comment (там же
+    # код для программистских заданий) ИЛИ непустой response.meta.attachments.
+    # jsonb_typeof-guard — legacy/malformed answer_json не должен ронять
+    # запрос ошибкой jsonb_array_length на не-массиве. COALESCE(..., false)
+    # вокруг attachments-ветки обязателен: без него NULL (нет meta/attachments
+    # в JSON вовсе) распространяется через AND/OR по трёхзначной SQL-логике —
+    # `false OR NULL` даёт NULL, а не false, и `AND NOT has_evidence_sql`
+    # молча теряет строку вместо честного "нет вложения" (найдено тестом
+    # test_pending_has_evidence_filter_false).
+    has_evidence_sql = """
+        (
+            NULLIF(TRIM(BOTH FROM (tr.answer_json->'response'->>'comment')), '') IS NOT NULL
+            OR COALESCE(
+                jsonb_typeof(tr.answer_json->'response'->'meta'->'attachments') = 'array'
+                AND jsonb_array_length(tr.answer_json->'response'->'meta'->'attachments') > 0,
+                false
+            )
+        )
+    """
+    has_evidence_cond = ""
+    if has_evidence is True:
+        has_evidence_cond = f"AND {has_evidence_sql}"
+    elif has_evidence is False:
+        has_evidence_cond = f"AND NOT {has_evidence_sql}"
+
     where_sql = f"""
         WHERE tr.checked_at IS NULL
-          AND {mandatory_review_sql('t')}
+          AND {kind_sql}
           AND {REVIEW_ACL_SQL}
           {course_cond}
+          {has_evidence_cond}
+          {user_id_cond}
+          {student_name_cond}
+          {date_cond}
     """
 
     total_row = await db.execute(
@@ -1023,6 +1542,7 @@ async def list_pending_reviews(
             SELECT COUNT(*)
             FROM task_results tr
             JOIN tasks t ON t.id = tr.task_id
+            LEFT JOIN users u ON u.id = tr.user_id
             {where_sql}
         """),  # nosec B608 — where_sql из закрытого набора литералов модуля
         params,
@@ -1040,14 +1560,29 @@ async def list_pending_reviews(
                    (tr.review_claim_expires_at IS NOT NULL
                     AND tr.review_claim_expires_at >= :now_ts) AS is_claimed,
                    t.task_content->>'title' AS task_title_raw,
-                   t.task_content->>'stem' AS task_stem
+                   t.task_content->>'stem' AS task_stem,
+                   {has_evidence_sql} AS has_evidence,
+                   -- tsk-396: подсказка «числовая часть уже сверена автоматически».
+                   -- Работы с несошедшимися числами предикат очереди отсекает, поэтому
+                   -- сам факт флага + попадание в очередь означает «числа сошлись»,
+                   -- и преподавателю остаётся проверить только ручную часть (диаграмму).
+                   COALESCE((t.solution_rules->>'partial_auto_check')::boolean, false)
+                       AS partial_auto_check,
+                   -- tsk-588: часовой пояс ученика. Очередь проверки — одно из
+                   -- мест, откуда преподаватель пишет ученику «давай созвонимся
+                   -- в …», поэтому разница поясов нужна здесь, а не только в
+                   -- карточке человека.
+                   u.timezone AS student_timezone,
+                   -- tsk-1176: срок проверки — только у обязательной очереди;
+                   -- опциональные (review_kind=optional/all) срока не имеют.
+                   {mandatory_review_sql('t')} AS is_mandatory
             FROM task_results tr
             JOIN tasks t ON t.id = tr.task_id
             LEFT JOIN users u ON u.id = tr.user_id
             {where_sql}
-            ORDER BY tr.submitted_at ASC
+            ORDER BY tr.submitted_at ASC, tr.id ASC
             LIMIT :limit OFFSET :offset
-        """),  # nosec B608 — where_sql из закрытого набора литералов модуля
+        """),  # nosec B608 — where_sql/has_evidence_sql из закрытого набора литералов модуля
         page_params,
     )
     items = [
@@ -1065,6 +1600,15 @@ async def list_pending_reviews(
             "course_id": row[9],
             "user_name": row[10],
             "is_claimed": bool(row[11]),
+            "has_evidence": bool(row[14]),
+            # tsk-396: True — числовая часть сверена авто-чеком и совпала.
+            "auto_checked_part_matched": bool(row[15]),
+            # tsk-588: пояс ученика (None — не заполнен).
+            "user_timezone": row[16],
+            # tsk-1176: сколько работа ждёт; срок и просрочка — только у обязательных.
+            "age_hours": review_sla.review_age_hours(row[7], now),
+            "review_due_at": review_sla.review_due_at(row[7]) if row[17] else None,
+            "is_overdue": bool(row[17]) and review_sla.is_review_overdue(row[7], now),
         }
         for row in r.fetchall()
     ]
@@ -1152,29 +1696,47 @@ async def teacher_can_override_limit(
 async def get_teacher_workload(
     db: AsyncSession,
     teacher_id: int,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """
     Агрегат нагрузки: открытые help_requests по типам, pending reviews, просроченные.
+
+    tsk-995 (П6): «Просрочено» = просроченные заявки (`help_overdue_sql`, срок
+    `HELP_SLA_HOURS`) + просроченные обязательные работы (срок `REVIEW_SLA_HOURS`
+    из `review_sla`, то же условие и ACL, что у `list_pending_reviews`).
+    До tsk-995 `due_at` никто не писал, и `overdue_total` был всегда 0.
+    Плюс скорость проверки работ за 30 дней: у преподавателя — его проверки,
+    у методиста (ACL-bypass, видит всю школу) — по школе.
     """
     now = datetime.now(timezone.utc)
-    params: dict[str, Any] = {"teacher_id": teacher_id, "now_ts": now}
+    params: dict[str, Any] = {
+        "teacher_id": teacher_id,
+        "now_ts": now,
+        "review_overdue_before": review_sla.review_overdue_before(now),
+    }
 
     r = await db.execute(
         text(f"""
             SELECT
                 COUNT(*) FILTER (WHERE hr.request_type = 'manual_help') AS manual_help,
                 COUNT(*) FILTER (WHERE hr.request_type = 'blocked_limit') AS blocked_limit,
-                COUNT(*) FILTER (WHERE hr.due_at IS NOT NULL AND hr.due_at < :now_ts) AS overdue
+                COUNT(*) FILTER (WHERE hr.request_type = 'individual_review')
+                    AS individual_review,
+                COUNT(*) FILTER (WHERE {help_overdue_sql('hr')}) AS overdue
             FROM help_requests hr
             WHERE hr.status = 'open' AND {HELP_REQUESTS_ACL_SQL}
-        """),
+        """),  # nosec B608 — фрагменты из закрытого набора литералов
         params,
     )
     row = r.fetchone()
     open_manual_help = int(row[0] or 0)
     open_blocked_limit = int(row[1] or 0)
-    overdue_total = int(row[2] or 0)
-    open_help_requests_total = open_manual_help + open_blocked_limit
+    # tsk-303: третий тип обязан попасть и в свой счётчик, и в общий итог.
+    # Итог складывался из двух типов поимённо, поэтому заявки на индивидуальный
+    # разбор выпали бы из панели нагрузки целиком — а это самый срочный случай
+    # лестницы: ученик уже сказал, что текстовый ответ не помог, и ждёт ссылку.
+    open_individual_review = int(row[2] or 0)
+    overdue_help = int(row[3] or 0)
+    open_help_requests_total = open_manual_help + open_blocked_limit + open_individual_review
 
     # tsk-298 (fix): «На проверке» ДОЛЖНО совпадать с фактической очередью
     # (`/teacher/reviews/pending` / claim-next), иначе счётчик показывает N, а
@@ -1183,9 +1745,15 @@ async def get_teacher_workload(
     # ручной проверки (`manual_review_required=false`) — очередь его не выдаёт.
     # Выравниваем на тот же `mandatory_review_sql`, что у очереди (TA ИЛИ
     # SA_COM с manual_review_required), без опоры на is_correct.
+    # tsk-995: просроченные — то же множество, плюс `is_review_overdue` в SQL
+    # (`submitted_at + REVIEW_SLA_HOURS < now` ⇔ `submitted_at < now − SLA`).
     r2 = await db.execute(
         text(f"""
-            SELECT COUNT(*)
+            SELECT COUNT(*),
+                   COUNT(*) FILTER (
+                       WHERE tr.submitted_at IS NOT NULL
+                         AND tr.submitted_at < :review_overdue_before
+                   )
             FROM task_results tr
             JOIN tasks t ON t.id = tr.task_id
             WHERE tr.checked_at IS NULL
@@ -1194,12 +1762,37 @@ async def get_teacher_workload(
         """),  # nosec B608 — mandatory_review_sql/REVIEW_ACL_SQL из закрытого набора литералов
         params,
     )
-    pending_manual_reviews_total = int(r2.scalar() or 0)
+    row2 = r2.fetchone()
+    pending_manual_reviews_total = int(row2[0] or 0) if row2 else 0
+    overdue_reviews = int(row2[1] or 0) if row2 else 0
+
+    # Скорость проверки: методист смотрит школу, преподаватель — себя. Роль —
+    # тот же bypass, что в `REVIEW_ACL_SQL`/`HELP_REQUESTS_ACL_SQL`.
+    from app.services.teacher_dashboard_service import get_review_speed
+
+    is_methodist = bool(
+        (
+            await db.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id "
+                    "WHERE ur.user_id = :teacher_id AND r.name = 'methodist')"
+                ),
+                {"teacher_id": teacher_id},
+            )
+        ).scalar()
+    )
+    review_speed = await get_review_speed(
+        db, checker_id=None if is_methodist else teacher_id
+    )
 
     return {
         "open_help_requests_total": open_help_requests_total,
         "open_blocked_limit_total": open_blocked_limit,
         "open_manual_help_total": open_manual_help,
+        "open_individual_review_total": open_individual_review,
         "pending_manual_reviews_total": pending_manual_reviews_total,
-        "overdue_total": overdue_total,
+        "overdue_total": overdue_help + overdue_reviews,
+        "overdue_help": overdue_help,
+        "overdue_reviews": overdue_reviews,
+        "review_speed": review_speed,
     }

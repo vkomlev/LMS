@@ -23,6 +23,11 @@ class CourseDependenciesRepository:
     ) -> List[Courses]:
         """
         Вернуть список курсов, от которых зависит данный course_id.
+
+        tsk-996: порядок — по id требуемого курса, явно. Движок next-item
+        отдаёт ученику ПЕРВУЮ незакрытую зависимость (`blocked_dependency`),
+        и без ORDER BY при двух незакрытых «какой курс пройти сначала» решал
+        план запроса, а не данные.
         """
         stmt = (
             select(Courses)
@@ -31,16 +36,37 @@ class CourseDependenciesRepository:
                 Courses.id == t_course_dependencies.c.required_course_id
             )
             .where(t_course_dependencies.c.course_id == course_id)
+            .order_by(t_course_dependencies.c.required_course_id)
         )
         res = await db.execute(stmt)
         return res.scalars().all()
 
+    async def is_required_elsewhere(
+        self, db: AsyncSession, course_id: int
+    ) -> bool:
+        """
+        Выступает ли course_id обязательным условием (required_course_id)
+        хотя бы для одной другой зависимости — независимо от глубины: и
+        course_id, и зависимый курс могут быть подкурсами, не только корнями.
+        """
+        stmt = (
+            select(t_course_dependencies.c.course_id)
+            .where(t_course_dependencies.c.required_course_id == course_id)
+            .limit(1)
+        )
+        res = await db.execute(stmt)
+        return res.first() is not None
+
     async def add_dependency(
-        self, db: AsyncSession, course_id: int, required_course_id: int
+        self, db: AsyncSession, course_id: int, required_course_id: int,
+        auto_assign: bool = True,
     ) -> None:
         """
         Добавить зависимость: course_id зависит от required_course_id.
         Пропускаем, если уже существует.
+
+        auto_assign=False (tsk-231) — зависимость выдаётся точечно: требуемый
+        курс не раздаётся автоматически и блокирует только тех, кому назначен.
         """
         # Проверяем, что оба курса существуют
         course = await db.get(Courses, course_id)
@@ -50,7 +76,11 @@ class CourseDependenciesRepository:
 
         stmt = (
             insert(t_course_dependencies)
-            .values(course_id=course_id, required_course_id=required_course_id)
+            .values(
+                course_id=course_id,
+                required_course_id=required_course_id,
+                auto_assign=auto_assign,
+            )
             .on_conflict_do_nothing(index_elements=["course_id", "required_course_id"])
         )
         await db.execute(stmt)
@@ -76,12 +106,17 @@ class CourseDependenciesRepository:
         self,
         db: AsyncSession,
         course_id: int,
-        required_course_ids: List[int]
+        required_course_ids: List[int],
+        auto_assign: bool = True,
     ) -> List[Courses]:
         """
         Массовое добавление зависимостей: course_id зависит от всех курсов из списка.
         Пропускает уже существующие зависимости и self-dependency.
         Возвращает список успешно добавленных зависимостей.
+
+        auto_assign применяется ко всем связям вызова (tsk-231): смешивать
+        режимы в одном bulk-запросе незачем — методист добавляет либо
+        пререквизиты курса, либо точечные мини-курсы.
         """
         # Проверяем, что курс существует
         course = await db.get(Courses, course_id)
@@ -104,7 +139,11 @@ class CourseDependenciesRepository:
         
         # Массовое добавление зависимостей (пропускаем конфликты)
         values = [
-            {"course_id": course_id, "required_course_id": rid}
+            {
+                "course_id": course_id,
+                "required_course_id": rid,
+                "auto_assign": auto_assign,
+            }
             for rid in valid_course_ids
         ]
         

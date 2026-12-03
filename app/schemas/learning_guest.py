@@ -13,6 +13,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.schemas.checking import StudentAnswer
 
 
+class GuestSessionCreateRequest(BaseModel):
+    """Тело POST /learning/guest/session (tsk-1407): метки первого касания."""
+
+    attribution: Optional[dict] = Field(
+        default=None,
+        description="utm_*, page, referrer из адреса страницы; прочие ключи отбрасываются",
+    )
+
+
 class GuestSessionCreateResponse(BaseModel):
     """Ответ на POST /learning/guest/session."""
 
@@ -31,6 +40,21 @@ class GuestCourseInfoResponse(BaseModel):
     course_uid: str
     title: str
     is_public_demo: bool = Field(..., description="Гарантированно True (404 если курс не demo)")
+    demo_task_limit: Optional[int] = Field(
+        None,
+        description=(
+            "tsk-301: сколько заданий курса можно проверить без регистрации. "
+            "null — лимита нет"
+        ),
+    )
+    demo_tasks_used: int = Field(
+        0,
+        description=(
+            "Сколько уже израсходовано этой гостевой сессией. Показывается ДО "
+            "исчерпания: узнавать о лимите, упёршись в стену, — худший момент "
+            "для первого знакомства с ценой"
+        ),
+    )
 
 
 class GuestTaskOption(BaseModel):

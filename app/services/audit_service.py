@@ -27,9 +27,47 @@ AUTH_TEST_SESSION_ISSUED = "auth.test.session_issued"
 # tsk-297 event types (штатная правка прогресса ученика преподавателем)
 TEACHER_PROGRESS_GRANTED = "teacher.progress.granted"
 TEACHER_PROGRESS_REVOKED = "teacher.progress.revoked"
+TEACHER_TASK_SKIPPED = "teacher.progress.task_skipped"
+TEACHER_TASK_UNSKIPPED = "teacher.progress.task_unskipped"
 
 # tsk-335 event types (выдача попыток без ручного ввода числа + explicit-путь)
 TEACHER_LIMIT_OVERRIDE = "teacher.limit.overridden"
+
+# tsk-429 event types (Календарь LMS Фаза 2: явка ученика на занятие)
+STUDENT_LESSON_ATTENDANCE_RECORDED = "student.lesson_attendance.recorded"
+
+# tsk-563 event types (методист/админ правит доп. поля профиля чужого ученика)
+ADMIN_PROFILE_EXTRA_UPDATED = "admin.profile_extra.updated"
+
+# tsk-592: преподаватель перехватил заявку помощи, которую уже вёл другой.
+# Блокировка мягкая — «всё равно взять» разрешено, но у прежнего владельца
+# после этого перестанет работать его lock_token, поэтому перехват обязан
+# оставлять след: кто у кого забрал и когда.
+TEACHER_HELP_REQUEST_CLAIM_TAKEN_OVER = "teacher.help_request.claim_taken_over"
+
+# tsk-301 Фаза 9: персонал сменил тариф ученику. Событие обязательно — смена
+# тарифа меняет и права, и сумму следующего месяца, а строка истории хранит
+# только «кто и зачем», без ip и без прежнего значения.
+STAFF_SUBSCRIPTION_CHANGED = "staff.subscription.changed"
+
+# tsk-930: admin выдал ссылку входа ученику вручную (нет ВК, не приходит
+# почта) — обход обычной проверки владения каналом связи, требует явного следа
+# «кто кому и когда»; факт использования смотреть в `magic_link.consumed_at`
+# по тому же `student_id`/времени, отдельное событие не заводим (см. login_magic_link).
+AUTH_ADMIN_LOGIN_LINK_ISSUED = "auth.admin.login_link_issued"
+
+# tsk-1109: ученик сам записался на бесплатный курс (кнопка в кабинете SPW).
+# Единственный путь в `user_courses` мимо сотрудника — поэтому со следом.
+STUDENT_COURSE_SELF_ENROLLED = "student.course.self_enrolled"
+
+# tsk-931: admin создал ученика вручную, минуя auto-create при первом входе —
+# для ученика, у которого никогда не было ни ВК, ни рабочей почты.
+ADMIN_STUDENT_CREATED_MANUALLY = "admin.student.created_manually"
+
+# tsk-1547: штатная вычитка черновика подсказки сервисным ключом capability
+# (HINT_REVIEW_API_KEY). user_id=NULL — вызов не от человека; сервисный
+# идентификатор в details.service, маркер дублируется в note черновика.
+HINT_DRAFT_REVIEWED = "hint.draft.reviewed"
 
 
 async def log_event(
