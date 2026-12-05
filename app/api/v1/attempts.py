@@ -1581,6 +1581,10 @@ async def upload_attempt_attachment(
     # tsk-1381: файлы, ушедшие в сдачу, сюда не попадают — их не вытесняем.
     existing_files = await names_replaced_by_upload(db, attempt_id, task_id)
     original_name = safe_upload_filename(file.filename)
+    # tsk-1595: ключ в хранилище чистится (латиница), а человеку показываем его
+    # собственное имя файла — иначе кириллическое название превращалось в
+    # «attachment.odp» и преподаватель не понимал, чья это работа.
+    display_name = os.path.basename((file.filename or "").strip()) or original_name
     attachment_id = build_attachment_id(attempt_id, task_id, original_name)
 
     # tsk-593: файл уходит в объектное хранилище. Отказ хранилища — это 503 и
@@ -1619,7 +1623,7 @@ async def upload_attempt_attachment(
     return AttemptAttachmentRead(
         attachment_id=attachment_id,
         attachment_url=attachment_url,
-        filename=original_name,
+        filename=display_name,
         content_type=content_type,
         size_bytes=total,
     )
@@ -1699,7 +1703,12 @@ async def download_attempt_attachment(
         media_type=media_type,
         headers={
             "Content-Disposition": attachment_storage.content_disposition(
-                os.path.basename(safe_attachment_id)
+                # tsk-1595: у файлов, загруженных до починки имени, расширения
+                # в ключе нет — дописываем по типу, иначе браузер сохраняет
+                # файл без расширения и его нечем открыть.
+                attachment_storage.ensure_extension(
+                    os.path.basename(safe_attachment_id), media_type
+                )
             )
         },
     )
