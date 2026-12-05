@@ -30,9 +30,10 @@ CAS media endpoint (ADR-0040, tsk-110; ADR-0047, tsk-160).
 import logging
 import re
 from pathlib import Path
+from typing import AsyncIterator
 
 from fastapi import APIRouter, HTTPException, status
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
 from app.core.config import Settings
 
@@ -76,6 +77,43 @@ _SHA_EXT_RE = re.compile(
     r"^[0-9a-f]{64}\.(" + "|".join(re.escape(e) for e in _EXT_CONTENT_TYPE) + r")$"
 )
 
+# tsk-1599: файлы-документы и архивы отдаём ЧЕРЕЗ наш домен, а не редиректом на
+# S3. У части учеников браузер валит TLS именно на чужом хосте хранилища
+# (антивирус с перехватом HTTPS, старый корень сертификатов) — задание с
+# архивом становится нерешаемым, хотя сервер и S3 исправны. Картинки остаются
+# редиректом: их много, они лёгкие и в кэше браузера.
+_DOWNLOAD_EXTS = frozenset({
+    "zip", "rar", "doc", "docx", "ppt", "pptx", "odp", "odt", "ods",
+    "xls", "xlsx", "pdf",
+})
+
+#: Таймауты: соединение 10 с, чтение 60 с — файл задания не должен держать
+#: воркер, но и рвать скачивание 10-мегабайтного архива нельзя.
+_BUCKET_TIMEOUT = (10.0, 60.0, 60.0, 10.0)
+
+
+async def _open_bucket_stream(url: str):
+    """Открыть объект публичного бакета потоком (без S3-credentials).
+
+    Возвращает (httpx.Response, client). Отдельной функцией — чтобы тесты
+    подменяли сеть, не поднимая HTTP-клиент.
+    """
+    import httpx
+
+    client = httpx.AsyncClient(timeout=_BUCKET_TIMEOUT)
+    request = client.build_request("GET", url)
+    response = await client.send(request, stream=True)
+    return response, client
+
+
+async def _stream_bytes(response, client) -> AsyncIterator[bytes]:
+    try:
+        async for chunk in response.aiter_bytes(65536):
+            yield chunk
+    finally:
+        await response.aclose()
+        await client.aclose()
+
 
 @router.get(
     "/media/{sha_ext}",
@@ -109,6 +147,42 @@ async def get_cas_media(sha_ext: str):
     # S3-режим (ADR-0047): детерминированный редирект, без обращения к S3 API.
     if settings.s3_media_bucket_url:
         redirect_url = f"{settings.s3_media_bucket_url}/{shard}/{sha_ext}"
+        # tsk-1599: документы и архивы — потоком через наш домен, см. _DOWNLOAD_EXTS.
+        if ext in _DOWNLOAD_EXTS:
+            try:
+                response, client = await _open_bucket_stream(redirect_url)
+            except Exception:  # noqa: BLE001 — сеть хранилища, ответ должен быть честным
+                logger.warning(
+                    "media: хранилище недоступно sha_ext=%r", sha_ext, exc_info=True
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Хранилище файлов недоступно, попробуйте позже",
+                )
+            if response.status_code != 200:
+                await response.aclose()
+                await client.aclose()
+                if response.status_code == 404:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Файл отсутствует в хранилище",
+                    )
+                logger.warning(
+                    "media: хранилище ответило %s sha_ext=%r",
+                    response.status_code, sha_ext,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="Хранилище файлов недоступно, попробуйте позже",
+                )
+            logger.info("media: поток через сервер sha_ext=%r", sha_ext)
+            return StreamingResponse(
+                _stream_bytes(response, client),
+                media_type=_EXT_CONTENT_TYPE[ext],
+                headers={
+                    "Content-Disposition": f'attachment; filename="{sha_ext}"'
+                },
+            )
         logger.info("media: редирект на S3 sha_ext=%r", sha_ext)
         return RedirectResponse(url=redirect_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
