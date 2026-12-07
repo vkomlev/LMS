@@ -1,0 +1,52 @@
+{
+  "task_content": {
+    "code": null,
+    "stem": "<p>Стоит задача передать файл размером 500 Мбайт между компьютерами в одной локальной сети.  </p><p>При этом есть два способа: </p><p>А) записать файл на USB-накопитель, перенести физически накопитель до приемника, выгрузить файл, </p><p>Б) передать по локальной сети со скоростью 10 Мбит/сек. </p><p>Известно, что скорость записи и чтения файла через USB составляет 100 Мбит/сек. На перемещение USB-накопителя понадобится 40 секунд. </p><p>Какой способ быстрее и на сколько? В ответе запишите сначала букву А или Б – вариант, с помощью которого файл получится передать быстрее, и число – разницу в секундах между этими двумя способами. Разделители между буквой и числом указывать не нужно. </p>",
+    "tags": null,
+    "type": "SA_COM",
+    "media": null,
+    "title": "Сравнение передачи по USB и сети",
+    "prompt": null,
+    "options": null,
+    "has_hints": true,
+    "course_uid": "wp:zadanie-7-ege-kodirovanie-razlichnyh-vidov-informatsii-peredacha-informatsii",
+    "hints_text": [],
+    "hints_video": [
+      "https://vk.com/video-53400615_456239358",
+      "https://t.me/cyberguru_ege/637"
+    ],
+    "merged_from": [
+      "tg:ege:637"
+    ],
+    "difficulty_code": null
+  },
+  "solution_rules": {
+    "max_score": 1,
+    "penalties": {
+      "wrong_answer": 0,
+      "extra_wrong_mc": 0,
+      "missing_answer": 0
+    },
+    "auto_check": true,
+    "text_answer": null,
+    "scoring_mode": "all_or_nothing",
+    "short_answer": {
+      "regex": null,
+      "use_regex": false,
+      "normalization": [
+        "trim",
+        "lower"
+      ],
+      "accepted_answers": [
+        {
+          "score": 1,
+          "value": "А280"
+        }
+      ]
+    },
+    "partial_rules": [],
+    "correct_options": [],
+    "custom_scoring_config": null,
+    "manual_review_required": false
+  }
+}

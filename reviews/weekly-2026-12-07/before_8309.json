@@ -1,0 +1,61 @@
+{
+  "task_content": {
+    "code": null,
+    "stem": "Функция начисления баллов ученику срабатывает по расписанию раз в сутки в полночь по серверному времени. Тестировщик проверяет, что произойдёт, если ученик из другого часового пояса завершит задание за минуту до полуночи по своим часам, но уже после полуночи по серверным. К какой категории типичных источников багов (метод error guessing) это относится? Ответь коротко, 2-4 слова.",
+    "tags": null,
+    "type": "SA",
+    "media": null,
+    "table": null,
+    "title": "Ошибки часовых поясов",
+    "prompt": null,
+    "scales": null,
+    "options": null,
+    "has_hints": true,
+    "course_uid": null,
+    "hints_text": [
+      "Категория связана с расхождением дат и времени на стыке суток из-за часовых поясов."
+    ],
+    "hints_video": [],
+    "difficulty_code": null,
+    "multiline_answer": false
+  },
+  "solution_rules": {
+    "quiz": null,
+    "table": null,
+    "io_tests": null,
+    "max_score": 1,
+    "penalties": {
+      "wrong_answer": 0,
+      "extra_wrong_mc": 0,
+      "missing_answer": 0
+    },
+    "auto_check": true,
+    "diagnostic": false,
+    "turtle_sim": null,
+    "text_answer": null,
+    "scoring_mode": "all_or_nothing",
+    "short_answer": {
+      "regex": null,
+      "use_regex": false,
+      "normalization": [
+        "trim",
+        "lower",
+        "strip_punctuation",
+        "collapse_spaces"
+      ],
+      "accepted_answers": [
+        {
+          "score": 1,
+          "value": "часовые пояса и даты на стыке суток"
+        }
+      ]
+    },
+    "partial_rules": [],
+    "correct_options": [],
+    "grading_criteria": null,
+    "partial_auto_check": false,
+    "requires_attachment": false,
+    "custom_scoring_config": null,
+    "manual_review_required": false
+  }
+}
