@@ -74,7 +74,14 @@ def test_approved_default_chains(monkeypatch):
     for name in ("LLM_TUTOR_MODELS", "LLM_JUDGE_MODELS", "LLM_FEEDBACK_MODELS"):
         monkeypatch.delenv(name, raising=False)
     assert providers.tutor_models() == [GLM]
-    assert providers.judge_models() == [TERRA, LUNA]
+    # tsk-1614 (2026-12-08): единый список оператора для некритичных задач.
+    assert providers.judge_models() == [
+        "deepseek/deepseek-v4.1-flash-1017",
+        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-v4-flash-0731",
+        "openai/gpt-6.1-terra",
+        "openai/gpt-6-luna",
+    ]
     assert not any("anthropic" in m for m in providers.feedback_models())
 
 

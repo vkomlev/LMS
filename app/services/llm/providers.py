@@ -233,7 +233,23 @@ _DEFAULT_TUTOR_MODELS = "z-ai/glm-5.3-flash"
 # проверенный резерв (формат 3/3, стенд 09–10.01, чистая проба 11.11).
 # Канон цепочки судьи (дефолт ниже и прод-.env): terra,luna. Luna маршрутом
 # не закреплена — идёт дефолтным авто роутера.
-_DEFAULT_JUDGE_MODELS = "openai/gpt-6.1-terra,openai/gpt-5.6-luna"
+#
+# 2026-12-08 (tsk-1614): единый список оператора для всех некритичных задач —
+# Kimi API только в критичных (наставник, автоответчик Avito). Порядок — как в
+# списке оператора: дешёвые deepseek-flash в голове, terra/luna резервом.
+# Живая проверка 08.12 (прод-валидация `_judge_all_works` + сырой смоук):
+#   1017 и 0731 — годны end-to-end (валидный JSON, ~1000 входных токенов);
+#   terra — 595 ok за 7 дней в проде (маршрутизатор иногда подмешивает инструкцию,
+#     `check_input_tokens` это ловит и уводит к следующей — штатно);
+#   v4.1-flash — одна проба с раздутым входом (3393 при пороге 2990), цепочка
+#     такое переживает переходом дальше;
+#   luna — 28,7 с у предела попытки 30 с, держать последней.
+# Откат — вернуть прежнее значение `LLM_JUDGE_MODELS` в прод-.env
+# (`/root/bak-tsk1614/lms.env.bak`) и рестартануть lms.
+_DEFAULT_JUDGE_MODELS = (
+    "deepseek/deepseek-v4.1-flash-1017,deepseek/deepseek-v4.1-flash,"
+    "deepseek/deepseek-v4-flash-0731,openai/gpt-6.1-terra,openai/gpt-6-luna"
+)
 
 
 def request_provider(model: str) -> str | dict | None:
