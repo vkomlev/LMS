@@ -93,3 +93,12 @@ reviews/tsk384-chess-visuals/
 # Снапшот локального Redis: `redis-server`, запущенный из корня проекта
 # (стенд для прогона), кладёт `dump.rdb` рядом с кодом. В репозиторий не нужен.
 dump.rdb
+
+# Рантайм и сессионное состояние (не контент репо)
+/data/
+/scratchpad/
+/.qa-artifacts/
+/tests/logs/
+/.agents/
+/.codex/
+/.chip-mandate.json
