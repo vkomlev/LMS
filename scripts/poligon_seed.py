@@ -173,16 +173,16 @@ async def seed_users(conn) -> dict[str, int]:
 
     for i in range(1, _STUDENT_COUNT + 1):
         key = f"student-{i:02d}"
-        email = f"poligon-{key}@example.test"
+        email = f"poligon-{key}@example.com"
         uid = await _upsert_user(email, f"Тестовый ученик {i}")
         ids[key] = uid
         await _assign_role(conn, uid, "student")
 
-    teacher_id = await _upsert_user("poligon-teacher-01@example.test", "Тестовый преподаватель")
+    teacher_id = await _upsert_user("poligon-teacher-01@example.com", "Тестовый преподаватель")
     ids["teacher-01"] = teacher_id
     await _assign_role(conn, teacher_id, "teacher")
 
-    methodist_id = await _upsert_user("poligon-methodist-01@example.test", "Тестовый методист")
+    methodist_id = await _upsert_user("poligon-methodist-01@example.com", "Тестовый методист")
     ids["methodist-01"] = methodist_id
     await _assign_role(conn, methodist_id, "methodist")
 
@@ -292,7 +292,7 @@ async def seed_promo_codes(conn) -> None:
     # прямым SQL: `SELECT user_id, promo_code, COUNT(*) FROM
     # poligon_promo_redemptions GROUP BY 1,2 HAVING COUNT(*) > 1`.
     student_row = await conn.execute(
-        text("SELECT id FROM users WHERE email = 'poligon-student-01@example.test'")
+        text("SELECT id FROM users WHERE email = 'poligon-student-01@example.com'")
     )
     student_id = student_row.scalar_one_or_none()
     if student_id is not None:

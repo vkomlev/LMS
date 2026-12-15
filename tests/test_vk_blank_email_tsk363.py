@@ -116,15 +116,31 @@ def test_user_read_valid_email_preserved() -> None:
     assert user.email == "student@example.com"
 
 
-def test_user_read_invalid_email_still_rejected() -> None:
-    """Валидатор гасит только пустоту — мусорный адрес по-прежнему отвергается."""
-    with pytest.raises(ValueError):
-        UserRead.model_validate(
-            {
-                "id": 2,
-                "email": "не-почта",
-                "full_name": "Кто-то",
-                "tg_id": None,
-                "created_at": "2026-07-22T07:14:17.004Z",
-            }
-        )
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "не-почта",
+        "79246868410",
+        "poligon-student-01@example.test",  # reserved-домен, tsk-1628
+        "student@localhost",
+    ],
+    ids=["кириллица без собаки", "номер телефона", "reserved .test (tsk-1628)", "localhost-домен"],
+)
+def test_user_read_nonstandard_email_passes_through(raw: str) -> None:
+    """Read-схема отдаёт «нестандартную» почту сырой строкой, а не роняет ответ.
+
+    tsk-1628: один reserved-домен (RFC 2606, .test) в БД обваливал весь
+    GET /api/v1/users 500-й ошибкой на response-validation. Сырьё из БД —
+    не входной контракт: максимум — отдать строку как есть.
+    """
+    user = UserRead.model_validate(
+        {
+            "id": 2,
+            "email": raw,
+            "full_name": "Кто-то",
+            "tg_id": None,
+            "created_at": "2026-07-22T07:14:17.004Z",
+        }
+    )
+
+    assert user.email == raw

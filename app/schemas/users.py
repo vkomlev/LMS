@@ -92,7 +92,12 @@ class UserRead(BaseModel):
     в Y-1.5 создаёт users с email=NULL.
     """
     id: int = Field(..., description="ID пользователя в системе", examples=[1, 13, 16])
-    email: Optional[EmailStr] = Field(None, description="Email пользователя (nullable)", examples=["student@example.com", None])
+    # tsk-1628: read-схема НЕ использует EmailStr — одна запись с reserved-доменом
+    # (poligon-student-01@example.test, RFC 2606) или иной «нестандартной» почтой
+    # роняла весь список 500-й ошибкой на response-validation. Строгий EmailStr
+    # остаётся только на входных схемах (UserCreate/UserUpdate). Здесь отдаём
+    # сырьё как есть; пустую строку валидатор ниже считает None (tsk-363).
+    email: Optional[str] = Field(None, description="Email пользователя (nullable), отдаётся сырым значением из БД", examples=["student@example.com", None])
     full_name: Optional[str] = Field(None, description="Полное имя пользователя", examples=["Иван Иванов", None])
     tg_id: Optional[int] = Field(None, description="Telegram ID пользователя", examples=[123456789, None])
     created_at: datetime = Field(..., description="Дата и время регистрации пользователя", examples=["2026-01-26T14:21:50.221Z"])
