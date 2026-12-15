@@ -92246,15 +92246,14 @@
           "email": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "email"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Email",
-            "description": "Email пользователя (nullable)",
+            "description": "Email пользователя (nullable), отдаётся сырым значением из БД",
             "examples": [
               "student@example.com",
               null
@@ -94862,15 +94861,14 @@
           "email": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "email"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Email",
-            "description": "Email пользователя (nullable)",
+            "description": "Email пользователя (nullable), отдаётся сырым значением из БД",
             "examples": [
               "student@example.com",
               null
