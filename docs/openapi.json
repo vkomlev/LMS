@@ -34658,6 +34658,105 @@
         }
       }
     },
+    "/api/v1/exam-progress/video-hints/notify": {
+      "post": {
+        "tags": [
+          "exam-progress"
+        ],
+        "summary": "Notify Video Hint",
+        "operationId": "notify_video_hint_api_v1_exam_progress_video_hints_notify_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamVideoHintNotificationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamVideoHintNotificationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/exam-progress/me/runs/start": {
       "post": {
         "tags": [
@@ -35132,6 +35231,123 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExamRunRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exam-progress/me/runs/{run_id}/items/{item_id}/attachments": {
+      "post": {
+        "tags": [
+          "exam-progress"
+        ],
+        "summary": "Upload Exam Attachment",
+        "operationId": "upload_exam_attachment_api_v1_exam_progress_me_runs__run_id__items__item_id__attachments_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_exam_attachment_api_v1_exam_progress_me_runs__run_id__items__item_id__attachments_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptAttachmentRead"
                 }
               }
             }
@@ -35780,6 +35996,122 @@
                     "$ref": "#/components/schemas/ExamVariantRead"
                   },
                   "title": "Response List Variants Api V1 Exam Progress Me Variants Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exam-progress/teacher/students/{student_id}/map": {
+      "get": {
+        "tags": [
+          "exam-progress"
+        ],
+        "summary": "Staff Student Map",
+        "operationId": "staff_student_map_api_v1_exam_progress_teacher_students__student_id__map_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "student_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Student Id"
+            }
+          },
+          {
+            "name": "root_course_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Root Course Id"
+            }
+          },
+          {
+            "name": "exam_kind",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Exam Kind"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamMapRead"
                 }
               }
             }
@@ -59117,6 +59449,20 @@
         ],
         "title": "Body_upload_attempt_attachment_api_v1_attempts__attempt_id__attachments_post"
       },
+      "Body_upload_exam_attachment_api_v1_exam_progress_me_runs__run_id__items__item_id__attachments_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_exam_attachment_api_v1_exam_progress_me_runs__run_id__items__item_id__attachments_post"
+      },
       "Body_upload_help_request_attachment_api_v1_learning_help_requests_attachments_post": {
         "properties": {
           "file": {
@@ -64961,7 +65307,8 @@
               "green",
               "yellow",
               "red",
-              "orange"
+              "orange",
+              "neutral"
             ],
             "title": "Color"
           },
@@ -65003,6 +65350,16 @@
             "type": "integer",
             "title": "Sequence"
           },
+          "status": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "paused",
+              "review",
+              "completed"
+            ],
+            "title": "Status"
+          },
           "started_at": {
             "type": "string",
             "format": "date-time",
@@ -65013,13 +65370,32 @@
             "minimum": 0.0,
             "title": "Active Seconds"
           },
-          "primary_score": {
+          "answered_count": {
             "type": "integer",
             "minimum": 0.0,
+            "title": "Answered Count"
+          },
+          "primary_score": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Primary Score"
           },
           "result_label": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Result Label"
           },
           "cells": {
@@ -65036,10 +65412,10 @@
           "variant_id",
           "title",
           "sequence",
+          "status",
           "started_at",
           "active_seconds",
-          "primary_score",
-          "result_label",
+          "answered_count",
           "cells"
         ],
         "title": "ExamMapColumn"
@@ -65213,7 +65589,8 @@
                   "green",
                   "yellow",
                   "red",
-                  "orange"
+                  "orange",
+                  "neutral"
                 ]
               },
               {
@@ -65568,6 +65945,53 @@
           "can_start"
         ],
         "title": "ExamVariantRead"
+      },
+      "ExamVideoHintNotificationRequest": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Task Id"
+          },
+          "video_url": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Video Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "video_url"
+        ],
+        "title": "ExamVideoHintNotificationRequest"
+      },
+      "ExamVideoHintNotificationResponse": {
+        "properties": {
+          "matched": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Matched"
+          },
+          "created": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created"
+          },
+          "duplicates": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duplicates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "matched",
+          "created",
+          "duplicates"
+        ],
+        "title": "ExamVideoHintNotificationResponse"
       },
       "ExtendAccessRequest": {
         "properties": {

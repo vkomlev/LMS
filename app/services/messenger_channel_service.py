@@ -74,12 +74,14 @@ KIND_MESSAGE = "message"
 KIND_PAYMENT = "payment"
 KIND_HELP = "help"
 KIND_REVIEW = "review"
+KIND_VIDEO = "video"
 _TEXTS = {
     KIND_REENGAGE: "Вы давно не заглядывали в курс. Следующее задание уже ждёт: {url}",
     KIND_MESSAGE: "Преподаватель написал вам сообщение. Прочитать: {url}",
     KIND_PAYMENT: "Напоминаем об оплате обучения. Подробности в кабинете: {url}",
     KIND_HELP: "Преподаватель ответил на вашу просьбу о помощи. Посмотреть: {url}",
     KIND_REVIEW: "Преподаватель проверил вашу работу. Результат в кабинете: {url}",
+    KIND_VIDEO: "Появился новый видеоразбор задания. Посмотреть: {url}",
 }
 _FOOTER = "\n\nОтключить уведомления — напишите «стоп»."
 LINKED_TEXT = (
@@ -449,6 +451,7 @@ INBOX_KIND_MAP: dict[str, tuple[str, str]] = {
     "sa_com_graded": (KIND_REVIEW, "/me/notifications"),
     "task_returned_for_rework": (KIND_REVIEW, "/me/notifications"),
     "sa_com_regraded": (KIND_REVIEW, "/me/notifications"),
+    "exam_video_hint": (KIND_VIDEO, "/me/notifications"),
 }
 
 _PENDING_KEY = "tsk1398_external_notify"
