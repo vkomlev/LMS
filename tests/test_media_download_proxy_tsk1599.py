@@ -49,6 +49,15 @@ def s3_settings(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_db_name_lookup(monkeypatch):
+    """Без подмены lookup ходил бы в реальную БД тестового окружения."""
+    async def fake_lookup(sha_ext, ext):
+        return None
+
+    monkeypatch.setattr(media_module, "_lookup_original_name", fake_lookup)
+
+
 def _run(coro):
     return asyncio.run(coro)
 
@@ -67,7 +76,10 @@ def test_zip_is_streamed_through_our_domain(s3_settings, monkeypatch):
     assert opened["url"] == f"https://s3.example.test/bucket/aa/{SHA}.zip"
     assert response.status_code == 200
     assert response.media_type == "application/zip"
-    assert response.headers["content-disposition"] == f'attachment; filename="{SHA}.zip"'
+    # tsk-1634: имя-хеш не отдаём — нейтральный fallback, не sha_ext
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="file.zip"; filename*=UTF-8\'\'file.zip'
+    )
 
     async def read_body():
         return b"".join([chunk async for chunk in response.body_iterator])
