@@ -988,6 +988,33 @@ async def _stop_charge_cron_scheduler() -> None:
     except Exception:
         logger.exception("tsk-596: не удалось остановить автопересчёт начислений")
 
+# tsk-1637: суточное напоминание ученикам без привязанного мессенджера — личное
+# сообщение в чат LMS (messages). Multi-worker-safe через PG advisory lock.
+from app.services import messenger_connect_reminder_service as _messenger_reminder
+
+
+@app.on_event("startup")
+async def _start_messenger_reminder_scheduler() -> None:
+    try:
+        _messenger_reminder.start_scheduler()
+    except Exception:
+        logger.exception("tsk-1637: не удалось запустить напоминания о подключении мессенджера")
+
+
+@app.on_event("shutdown")
+async def _stop_messenger_reminder_scheduler() -> None:
+    try:
+        _messenger_reminder.stop_scheduler()
+    except Exception:
+        logger.exception("tsk-1637: не удалось остановить напоминания о подключении мессенджера")
+
+
+# tsk-1637: список учеников без мессенджера для методиста (пометка по запросу;
+# бэйдж в карточке — отдельная фронт-задача SPW).
+from app.api.v1.methodist_messenger import router as methodist_messenger_router
+
+app.include_router(methodist_messenger_router, prefix=API_PREFIX)
+
 # tsk-721: настройки школы, выбранные администратором в кабинете. Читаются в
 # память при старте и обновляются фоном раз в минуту, чтобы правка порога
 # действовала без перезапуска (сам сохраняющий процесс видит её сразу).
