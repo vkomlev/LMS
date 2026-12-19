@@ -22,8 +22,14 @@
 (`app/api/v1/methodist_messenger.py`): методист смотрит список по запросу,
 фронт — отдельной задачей.
 
-**Кого не трогаем.** Те же исключения, что у мягкого возврата: тестовые
-учётки и выпускники (`real_student_plan_filter`), слитые и заблокированные.
+**Кого не трогаем.** Тестовые учётки и выпускники (коды тарифов test/demo/alumni),
+слитые и заблокированные. Активный ученик — тот, у кого есть ДЕЙСТВУЮЩАЯ
+платная подписка (`student_subscription.ends_on IS NULL`, код плана не
+test/demo/alumni): чтение 2026-12-19 на прод-БД — из 50 учеников без
+мессенджера платная подписка есть у 25, остальные без подписки — пустые
+тестовые аккаунты, писать им нечего. Тот же критерий платной подписки,
+что у суточного пересчёта начислений (charge_cron) — `NOT EXISTS`
+негативных кодов, а не «есть какая-нибудь подписка».
 """
 
 from __future__ import annotations
@@ -37,7 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cron_registry import register_interval_job
 from app.db.session import async_session_factory
-from app.services.learning_gap_signals_service import real_student_plan_filter
+from app.services.learning_gap_signals_service import _NON_COUNTED_PLAN_CODES
 from app.services.messages_service import MessagesService
 
 logger = logging.getLogger(__name__)
@@ -67,7 +73,8 @@ _BODY = (
 
 #: Активные ученики без единого канала связи. Троттлинг — отдельным
 #: условием, чтобы тот же SQL без него переиспользовал эндпоинт методиста
-#: (там нужен полный список, а не «кому пора сегодня»).
+#: (там нужен полный список, а не «кому пора сегодня»). Подписка — отдельным
+#: AND, чтобы её можно было выключить одним флагом (`include_unpaid`).
 _WITHOUT_MESSENGER_SQL = """
 SELECT u.id, u.full_name, u.email
 FROM users u
@@ -76,7 +83,7 @@ JOIN roles r ON r.id = ur.role_id AND r.name = 'student'
 WHERE u.is_active
   AND u.merged_into_user_id IS NULL
   AND u.blocked_at IS NULL
-  AND {real_student_plan}
+  AND {paid_plan}
   AND u.tg_id IS NULL
   AND NOT EXISTS (
       SELECT 1 FROM identity_link il
@@ -90,11 +97,38 @@ WHERE u.is_active
 ORDER BY u.id
 """
 
+#: У ученика есть действующая платная подписка. Коды не-платных тарифов —
+#: общий источник импортом, тот же, что у `real_student_plan_filter`
+#: (tsk-891), а не вторая копия списка.
+_PAID_PLAN_SQL = """EXISTS (
+    SELECT 1 FROM student_subscription ss
+    JOIN subscription_plan sp ON sp.id = ss.plan_id
+    WHERE ss.student_id = u.id
+      AND ss.ends_on IS NULL
+      AND sp.code NOT IN ({non_counted_codes})
+)""".format(
+    non_counted_codes=", ".join(
+        f"'{c}'" for c in _NON_COUNTED_PLAN_CODES
+    )
+)
 
-async def list_students_without_messenger(db: AsyncSession) -> List[Tuple[int, Optional[str], Optional[str]]]:
-    """(id, full_name, email) всех активных учеников без привязанного мессенджера."""
+
+def _plan_clause(*, include_unpaid: bool) -> str:
+    """Условие по подписке: платная действующая, либо нет условия совсем."""
+    return "true" if include_unpaid else _PAID_PLAN_SQL
+
+
+async def list_students_without_messenger(
+    db: AsyncSession, *, include_unpaid: bool = False
+) -> List[Tuple[int, Optional[str], Optional[str]]]:
+    """(id, full_name, email) учеников без привязанного мессенджера.
+
+    По умолчанию — только с действующей платной подпиской (крон и штатный
+    просмотр методиста); `include_unpaid=True` — полный список для разбора
+    методистом/админом (пустые аккаунты без подписки включая).
+    """
     sql = _WITHOUT_MESSENGER_SQL.format(
-        real_student_plan=real_student_plan_filter("u.id"),
+        paid_plan=_plan_clause(include_unpaid=include_unpaid),
         throttle="",
     )
     rows = (await db.execute(text(sql))).fetchall()
@@ -104,7 +138,10 @@ async def list_students_without_messenger(db: AsyncSession) -> List[Tuple[int, O
 async def list_due_reminders(
     db: AsyncSession, *, days: int = RESEND_INTERVAL_DAYS
 ) -> List[int]:
-    """ID учеников, которым пора напомнить (мессенджера нет и окно 7 дней вышло)."""
+    """ID учеников, которым пора напомнить (мессенджера нет и окно 7 дней вышло).
+
+    Крон всегда смотрит только учеников с действующей платной подпиской.
+    """
     throttle = (
         "AND NOT EXISTS ("
         " SELECT 1 FROM messages m"
@@ -113,7 +150,7 @@ async def list_due_reminders(
         ")"
     )
     sql = _WITHOUT_MESSENGER_SQL.format(
-        real_student_plan=real_student_plan_filter("u.id"),
+        paid_plan=_plan_clause(include_unpaid=False),
         throttle=throttle,
     )
     rows = (await db.execute(text(sql), {"days": days, "kind": MESSAGE_TYPE})).fetchall()

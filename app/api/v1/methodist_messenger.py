@@ -3,13 +3,15 @@
 Бэйдж в карточке/расписании — отдельный фронт-объём (SPW), поэтому здесь
 запросный эндпоинт: методист смотрит список по требованию. Тот же SQL-фильтр,
 что у суточного напоминания (`messenger_connect_reminder_service`), но без
-троттлинга «раз в 7 дней» — список полный, актуальный на момент запроса.
+троттлинга «раз в 7 дней» — список актуальный на момент запроса. По умолчанию
+— только ученики с действующей платной подпиской (как у крона);
+`?include_unpaid=true` — полный список для разбора методистом/админом.
 """
 from __future__ import annotations
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +38,14 @@ class StudentsWithoutMessengerRead(BaseModel):
     summary="Ученики без привязанного мессенджера (TG/VK)",
 )
 async def get_students_without_messenger(
+    include_unpaid: bool = Query(
+        False,
+        description=(
+            "true — включить учеников без действующей платной подписки "
+            "(полный список для разбора методистом/админом). По умолчанию "
+            "список как у суточного напоминания: только платящие ученики."
+        ),
+    ),
     db: AsyncSession = Depends(get_async_db),
     current_user=Depends(require_role("methodist", "admin")),
 ) -> StudentsWithoutMessengerRead:
@@ -43,10 +53,11 @@ async def get_students_without_messenger(
 
     Источник тот же, что у суточного напоминания tsk-1637: пустой `tg_id`,
     нет `identity_link` kind='tg'/'vk', нет активной строки `messenger_link`;
-    тестовые учётки и выпускники исключены. Список полный (не только те,
-    кому уже ушло напоминание).
+    по умолчанию требуется действующая платная подписка (код плана не
+    test/demo/alumni). Список полный (не только те, кому уже ушло
+    напоминание), троттлинга «раз в 7 дней» здесь нет.
     """
-    rows = await reminder.list_students_without_messenger(db)
+    rows = await reminder.list_students_without_messenger(db, include_unpaid=include_unpaid)
     return StudentsWithoutMessengerRead(
         total=len(rows),
         students=[

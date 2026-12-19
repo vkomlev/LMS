@@ -42,6 +42,18 @@ async def _user(db, prefix: str, *, role: str = "student", tg_id=None) -> int:
     return u.id
 
 
+
+PAID_PLAN = "base_legacy"
+
+
+async def _paid_subscription(db, *, student_id: int, code: str = PAID_PLAN) -> None:
+    """Действующая платная подписка — критерий активного ученика для крона."""
+    await db.execute(text(
+        "INSERT INTO student_subscription (student_id, plan_id) "
+        "SELECT :u, id FROM subscription_plan WHERE code = :c"
+    ), {"u": student_id, "c": code})
+    await db.commit()
+
 async def _sent_reminder(db, *, student_id: int, days_ago: int) -> None:
     when = datetime.now(timezone.utc) - timedelta(days=days_ago)
     await db.execute(text(
@@ -56,6 +68,7 @@ async def _cleanup(db, users: list[int]) -> None:
     for sql in (
         "DELETE FROM messages WHERE recipient_id = ANY(:u)",
         "DELETE FROM messenger_link WHERE user_id = ANY(:u)",
+        "DELETE FROM student_subscription WHERE student_id = ANY(:u)",
         "DELETE FROM notifications WHERE user_id = ANY(:u)",
     ):
         await db.execute(text(sql), {"u": users})
@@ -72,6 +85,7 @@ async def _cleanup(db, users: list[int]) -> None:
 @pytest.mark.asyncio
 async def test_student_without_messenger_gets_one_message(db):
     student = await _user(db, "tsk1637-main")
+    await _paid_subscription(db, student_id=student)
     try:
         assert student in await reminder.list_due_reminders(db)
         res = await reminder.enqueue_reminders(db)
@@ -97,6 +111,7 @@ async def test_student_without_messenger_gets_one_message(db):
 async def test_fresh_reminder_holds_seven_day_window(db):
     fresh = await _user(db, "tsk1637-fresh")
     stale = await _user(db, "tsk1637-stale")
+    await _paid_subscription(db, student_id=stale)
     try:
         await _sent_reminder(db, student_id=fresh, days_ago=3)
         assert fresh not in await reminder.list_due_reminders(db), \
@@ -112,6 +127,7 @@ async def test_fresh_reminder_holds_seven_day_window(db):
 @pytest.mark.parametrize("how", ["tg_id", "identity_link_vk", "messenger_link"])
 async def test_any_binding_excludes_student(db, how):
     student = await _user(db, f"tsk1637-{how}")
+    await _paid_subscription(db, student_id=student)
     try:
         assert student in await reminder.list_due_reminders(db)
         if how == "tg_id":
@@ -136,6 +152,7 @@ async def test_any_binding_excludes_student(db, how):
 async def test_methodist_endpoint_lists_full_without_throttle(db, client):
     """Эндпоинт методиста отдаёт полный список: троттлинг 7 дней не применяется."""
     student = await _user(db, "tsk1637-api")
+    await _paid_subscription(db, student_id=student)
     try:
         await _sent_reminder(db, student_id=student, days_ago=1)
         r = await client.get(
@@ -149,3 +166,35 @@ async def test_methodist_endpoint_lists_full_without_throttle(db, client):
         assert body["total"] == len(body["students"])
     finally:
         await _cleanup(db, [student])
+
+@pytest.mark.asyncio
+async def test_student_without_paid_subscription_excluded_by_default(db, client):
+    """Пустой аккаунт без подписки крон не трогает; include_unpaid=true его возвращает."""
+    unpaid = await _user(db, "tsk1637-unpaid")
+    paid = await _user(db, "tsk1637-paid")
+    await _paid_subscription(db, student_id=paid)
+    try:
+        assert unpaid not in await reminder.list_due_reminders(db),             "без действующей платной подписки напоминание не идёт"
+        assert paid in await reminder.list_due_reminders(db)
+        assert unpaid not in [r[0] for r in
+                              await reminder.list_students_without_messenger(db)]
+        assert unpaid in [r[0] for r in
+                          await reminder.list_students_without_messenger(db, include_unpaid=True)]
+
+        r_default = await client.get(
+            "/api/v1/methodist/students-without-messenger",
+            headers=_service_headers(),
+        )
+        assert r_default.status_code == 200, r_default.text
+        default_ids = {s["student_id"] for s in r_default.json()["students"]}
+        assert paid in default_ids and unpaid not in default_ids
+
+        r_unpaid = await client.get(
+            "/api/v1/methodist/students-without-messenger?include_unpaid=true",
+            headers=_service_headers(),
+        )
+        assert r_unpaid.status_code == 200, r_unpaid.text
+        unpaid_ids = {s["student_id"] for s in r_unpaid.json()["students"]}
+        assert unpaid in unpaid_ids and paid in unpaid_ids
+    finally:
+        await _cleanup(db, [unpaid, paid])
