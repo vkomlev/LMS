@@ -295,6 +295,11 @@ class CourseWithProgressRead(BaseModel):
     progress: CourseProgress
     last_active_at: datetime | None
     is_completed: bool
+    # tsk-1643: верхний корень дерева (course_parents) — кабинеты схлопывают
+    # подкурсы одного курса в одну строку. У корневого курса root == сам курс.
+    root_course_id: int | None = None
+    root_course_uid: str | None = None
+    root_title: str | None = None
 
 
 # ── tsk-991: /me/courses/{id}/progress-detail ────────────────────────────────

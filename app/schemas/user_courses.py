@@ -111,6 +111,10 @@ class UserCourseWithCourse(BaseModel):
     order_number: Optional[int]
     # tsk-1291: без поля кабинет показывал выключенный курс как действующий.
     is_active: bool = True
+    # tsk-1643: верхний корень дерева (course_parents) — кабинет методиста
+    # схлопывает подкурсы одного курса в одну строку.
+    root_course_id: Optional[int] = None
+    root_title: Optional[str] = None
     course: "CourseRead"  # type: ignore
 
     model_config = ConfigDict(from_attributes=True)

@@ -230,6 +230,60 @@ WHERE member_course_id = :course_id
 """
 
 
+# tsk-1643: верхний предок узла по course_parents (обход ВВЕРХ). Отличие от
+# _ACTIVE_ROOTS_OF_NODE_SQL: не «зачисленный корень ученика», а вершина графа
+# независимо от зачислений — для кабинетов, схлопывающих подкурсы одного курса
+# в одну строку. Путь хранится в массиве — защита от цикла в course_parents
+# (тот же приём, что в _BLOCKED_COURSES_SQL).
+_TOP_ROOTS_SQL = """
+WITH RECURSIVE anc AS (
+    SELECT u.course_id AS leaf, u.course_id AS node, ARRAY[u.course_id] AS path
+    FROM (SELECT unnest(CAST(:course_ids AS INTEGER[])) AS course_id) u
+    UNION ALL
+    SELECT a.leaf, cp.parent_course_id, a.path || cp.parent_course_id
+    FROM anc a
+    JOIN course_parents cp ON cp.course_id = a.node
+    WHERE NOT cp.parent_course_id = ANY(a.path)
+),
+top AS (
+    SELECT leaf, node,
+           ROW_NUMBER() OVER (
+               PARTITION BY leaf ORDER BY array_length(path, 1) DESC, node ASC
+           ) AS rn
+    FROM anc
+)
+SELECT t.leaf, t.node, c.course_uid, c.title
+FROM top t
+JOIN courses c ON c.id = t.node
+WHERE t.rn = 1
+"""
+
+
+async def resolve_top_roots(
+    db: AsyncSession, course_ids: Sequence[int]
+) -> dict[int, tuple[int, Optional[str], str]]:
+    """Верхний предсказуемый корень для каждого узла (tsk-1643).
+
+    Args:
+        db: Сессия БД.
+        course_ids: ID курсов (листов или любых узлов).
+
+    Returns:
+        Маппинг ``leaf_id -> (root_id, root_course_uid, root_title)``. Узел
+        без родителей маппится сам на себя. Узел под несколькими вершинами
+        детерминированно отдаётся к наименьшему id корня.
+    """
+    ids = [int(c) for c in course_ids]
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(text(_TOP_ROOTS_SQL), {"course_ids": ids})
+    ).fetchall()
+    return {
+        int(r[0]): (int(r[1]), r[2], r[3]) for r in rows
+    }
+
+
 class LearningEngineService:
     """
     Сервис маршрутизации и состояний Learning Engine V1.

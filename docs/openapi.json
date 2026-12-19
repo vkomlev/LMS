@@ -62922,6 +62922,39 @@
           "is_completed": {
             "type": "boolean",
             "title": "Is Completed"
+          },
+          "root_course_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Course Id"
+          },
+          "root_course_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Course Uid"
+          },
+          "root_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Title"
           }
         },
         "type": "object",
@@ -95248,6 +95281,28 @@
             "type": "boolean",
             "title": "Is Active",
             "default": true
+          },
+          "root_course_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Course Id"
+          },
+          "root_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Title"
           },
           "course": {
             "$ref": "#/components/schemas/CourseRead"
