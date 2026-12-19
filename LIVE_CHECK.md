@@ -26,3 +26,4 @@ read-only подсчёт фильтра крона → DUE_PAID=25 (ровно �
 Локально: 7 тестов tsk-1637 (в т.ч. «крон не трогает без подписки» и
 «include_unpaid=true возвращает») + регрессия reengage/messenger channels — 39 passed.
 Проверил: lesson_occurrence_generator_tick → ученик с перерывом, охватывающим дату будущего занятия, получает статус on_break, без перерыва — scheduled → тесты 2/2 новых зелёные (test_lesson_calendar_tsk428 -k on_break/break_outside); 3 падения operating_hours предсуществующие на чистом main (проверено stash)
+Проверил: прод → pull 47ec132 + рестарт lms.service → is-active, логи без ERROR; media-zip 4782: filename="3.zip"; бэкфилл on_break: 11 записей scheduled→on_break (все будущие занятия Зайцева 4628 погашены, проверено выборкой)
