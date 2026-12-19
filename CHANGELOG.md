@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 2026-12-19 — Напоминание ученикам без мессенджера + приём .odp/.odt (tsk-1637, tsk-1638)
+
+- **tsk-1637.** Суточный крон (`messenger_connect_reminder_service`, APScheduler, advisory-lock) находит активных учеников без единого канала связи (`users.tg_id` пуст, нет `identity_link` kind='tg'/'vk', нет активной `messenger_link`; test/demo/alumni и заблокированные исключены) и кладёт им личное сообщение в чат LMS (`messages`, sender_id=NULL — системный аккаунт). Не чаще раза в 7 дней: окно считается по `messages.sent_at` того же `message_type` (`messenger_connect_reminder`). Пометка методисту — запросный эндпоинт `GET /api/v1/methodist/students-without-messenger` (гейт methodist|admin); бэйдж в карточке — отдельная фронт-задача SPW.
+- **tsk-1638.** Разведка подтвердила: валидации расширений при загрузке вложений ответа в LMS нет (загрузка принимает любой файл в пределах MAX_ATTACHMENT_SIZE_BYTES; tsk-1595 уже чинил `.odp`), скачивание `/api/v1/media` знает MIME odp/odt. Добавлен регрессионный замок `tests/test_tsk1638_odp_odt_accepted.py`: `.odp`/`.odt` принимаются наравне с `.pptx`/`.docx` (имя → ключ → MIME → эндпоинт). Отказ, который видят ученики ОГЭ, живёт на клиенте (accept-атрибут формы сдачи) — правится отдельной задачей во фронт.
+- Схема БД не менялась, миграций нет. Тесты: 6 новых (tsk-1637) + 14 новых (tsk-1638), регрессия смежных 45 passed.
+
+
 ## 2026-12-15 — Список «Люди» не падает на reserved-доменах в users.email (tsk-1628)
 
 - Прод-инцидент 2026-12-15 на полигоне: одна запись `users.email = poligon-student-01@example.test` (.test зарезервирован RFC 2606) обваливала ВЕСЬ `GET /api/v1/users` 500-й ошибкой на response-validation (`EmailStr` в `UserRead`) — методист не мог открыть страницу «Люди».

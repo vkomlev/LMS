@@ -1,19 +1,18 @@
-# LIVE_CHECK — tsk-1634
+# LIVE_CHECK — tsk-1637 + tsk-1638
 
-Проверил: 2026-12-17, локальный uvicorn (dev-режим, S3_MEDIA_BUCKET_URL не задан,
-CAS_MEDIA_ROOT=D:/Work/ContentBackbone/data/media_store), тестовый .zip в CAS.
+Проверил: 2026-12-19, локальный uvicorn (dev-режим) против клона `lms_test_template`
+(временная БД `lms_live_tsk16378`, поднята и убрана скриптом `scratchpad/live_check_tsk16378.py`):
 
-Команда: `curl -s -D - http://127.0.0.1:8134/api/v1/media/<sha256>.zip`
+- POST /api/v1/attempts → 201 (создана попытка для тестового ученика).
+- POST /api/v1/attempts/{id}/attachments с `presentation.odp`
+  (application/vnd.oasis.opendocument.presentation) → 201, расширение сохранилось в ключе.
+- POST /api/v1/attempts/{id}/attachments с `document.odt`
+  (application/vnd.oasis.opendocument.text) → 201.
+- GET /api/v1/methodist/students-without-messenger (сервисный ключ) → 200,
+  `total: 304` — список учеников без мессенджера на данных шаблона.
+- cron-фильтр `messenger_connect_reminder_service.list_due_reminders` на живой БД:
+  due=304 == полный список 304 (ни одного напоминания ещё не отправлено — окно не режет).
 
-Результат (фактический ответ сервера):
-
-```
-HTTP/1.1 200 OK
-content-disposition: attachment; filename="file.zip"; filename*=UTF-8''file.zip
-content-type: application/zip
-```
-
-До правки в этом заголовке было `filename="<sha256>.zip"`. Тестовый файл из CAS
-удалён, сервер остановлен. Кириллическое оригинальное имя (filename*=UTF-8''…)
-покрыто юнит-тестами tests/test_media_filename_tsk1634.py.
-Проверил: прод learn.victor-komlev.ru → выкат 71baa25 (tsk-1634) → curl -D - на media-zip задания 4782: content-disposition filename="3.zip" (не sha256), HTTP 200; логи без ERROR после рестарта
+Вывод: приём .odp/.odt при сдаче и бэкенд-часть tsk-1637 работают на живом сервере.
+Отказ .odp/.odt, который видят ученики ОГЭ, живёт на клиенте (accept-атрибут формы) —
+правится отдельной задачей во фронт. Unit: 6+14 новых тестов, регрессия смежных 45 passed.
