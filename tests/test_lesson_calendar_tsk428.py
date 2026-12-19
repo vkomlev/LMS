@@ -257,6 +257,137 @@ async def test_generator_skips_inactive_slot(db, db_session_factory):
     assert count == 0
 
 
+# ============================== tsk-1641: перерыв при генерации ==============================
+
+
+async def _participant_statuses(db, slot_id: int) -> dict[int, list[str]]:
+    """Статусы участников по всем occurrence слота (отсортированы по времени)."""
+    rows = (
+        await db.execute(
+            text(
+                """
+                SELECT lop.student_id, lop.status
+                  FROM lesson_occurrence_participant lop
+                  JOIN lesson_occurrence lo ON lo.id = lop.occurrence_id
+                 WHERE lo.slot_id = :sid
+                 ORDER BY lo.scheduled_at, lop.student_id
+                """
+            ),
+            {"sid": slot_id},
+        )
+    ).fetchall()
+    statuses: dict[int, list[str]] = {}
+    for student_id, status in rows:
+        statuses.setdefault(student_id, []).append(status)
+    return statuses
+
+
+@pytest.mark.asyncio
+async def test_generator_marks_on_break_for_student_with_break(db, db_session_factory):
+    """tsk-1641: перерыв, охватывающий дату будущего occurrence → 'on_break',
+    второй участник без перерыва → 'scheduled'."""
+    from datetime import timedelta
+
+    teacher_id = await _create_user(db, role="teacher", prefix="tsk1641-teach")
+    student_break_id = await _create_user(db, role="student", prefix="tsk1641-brk")
+    student_plain_id = await _create_user(db, role="student", prefix="tsk1641-plain")
+
+    # Первое вхождение — через 7 дней: будущая дата гарантированно.
+    future_weekday = (date.today() + timedelta(days=7)).weekday()
+    slot_id = await _create_slot_with_students(
+        db, teacher_id=teacher_id,
+        student_ids=[student_break_id, student_plain_id],
+        weekday=future_weekday, start_time=time(10, 0),
+    )
+
+    today = date.today()
+    await db.execute(
+        text(
+            "INSERT INTO student_break (student_id, starts_on, ends_on) "
+            "VALUES (:s, :from, :to)"
+        ),
+        {"s": student_break_id, "from": today, "to": today + timedelta(days=60)},
+    )
+    await db.commit()
+
+    await lesson_occurrence_generator_tick(db_session_factory)
+
+    statuses = await _participant_statuses(db, slot_id)
+    assert statuses, "Occurrence и участники должны быть созданы"
+    assert set(statuses[student_break_id]) == {"on_break"}
+    assert set(statuses[student_plain_id]) == {"scheduled"}
+
+
+@pytest.mark.asyncio
+async def test_generator_break_outside_dates_keeps_scheduled(db, db_session_factory):
+    """tsk-1641: перерыв НЕ пересекается с датами occurrence → оба 'scheduled'."""
+    from datetime import timedelta
+
+    teacher_id = await _create_user(db, role="teacher", prefix="tsk1641-teach")
+    student_break_id = await _create_user(db, role="student", prefix="tsk1641-brk")
+    student_plain_id = await _create_user(db, role="student", prefix="tsk1641-plain")
+
+    future_weekday = (date.today() + timedelta(days=7)).weekday()
+    slot_id = await _create_slot_with_students(
+        db, teacher_id=teacher_id,
+        student_ids=[student_break_id, student_plain_id],
+        weekday=future_weekday, start_time=time(10, 0),
+    )
+
+    today = date.today()
+    # Перерыв целиком в прошлом — не должен влиять на будущие занятия.
+    await db.execute(
+        text(
+            "INSERT INTO student_break (student_id, starts_on, ends_on) "
+            "VALUES (:s, :from, :to)"
+        ),
+        {"s": student_break_id, "from": today - timedelta(days=60), "to": today - timedelta(days=30)},
+    )
+    await db.commit()
+
+    await lesson_occurrence_generator_tick(db_session_factory)
+
+    statuses = await _participant_statuses(db, slot_id)
+    assert statuses, "Occurrence и участники должны быть созданы"
+    assert set(statuses[student_break_id]) == {"scheduled"}
+    assert set(statuses[student_plain_id]) == {"scheduled"}
+
+
+@pytest.mark.asyncio
+async def test_generator_does_not_overwrite_existing_statuses(db, db_session_factory):
+    """tsk-1641: ON CONFLICT DO NOTHING — повторный тик не перезаписывает
+    уже проставленные статусы (declined/confirmed дороже 'scheduled')."""
+    from datetime import timedelta
+
+    teacher_id = await _create_user(db, role="teacher", prefix="tsk1641-teach")
+    student_id = await _create_user(db, role="student", prefix="tsk1641-brk")
+
+    future_weekday = (date.today() + timedelta(days=7)).weekday()
+    slot_id = await _create_slot_with_students(
+        db, teacher_id=teacher_id, student_ids=[student_id],
+        weekday=future_weekday, start_time=time(10, 0),
+    )
+
+    await lesson_occurrence_generator_tick(db_session_factory)
+
+    # Участник отказался от единственного occurrence слота.
+    await db.execute(
+        text(
+            "UPDATE lesson_occurrence_participant lop "
+            "   SET status = 'declined' "
+            "  FROM lesson_occurrence lo "
+            " WHERE lop.occurrence_id = lo.id AND lo.slot_id = :sid",
+        ),
+        {"sid": slot_id},
+    )
+    await db.commit()
+
+    await lesson_occurrence_generator_tick(db_session_factory)
+
+    statuses = await _participant_statuses(db, slot_id)
+    assert set(statuses[student_id]) == {"declined"}
+
+
 # ============================== Admin API (групповой слот) ==============================
 
 

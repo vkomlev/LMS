@@ -148,6 +148,32 @@ async def lesson_occurrence_generator_tick(
             )
             participant_student_ids = [row[0] for row in participants_res.fetchall()]
 
+            # tsk-1641: участник вставляется не всегда 'scheduled'. Перерывы
+            # участников слота читаем ОДНИМ запросом, а дату занятия считаем в
+            # местном времени слота — тот же приём, что _LOCAL_DAY в
+            # break_service (scheduled_at AT TIME ZONE слота)::date. Иначе
+            # будущие занятия после создания перерыва рождались 'scheduled'
+            # навсегда: sync_occurrences гасит только уже существующие.
+            if participant_student_ids:
+                breaks_res = await db.execute(
+                    text(
+                        """
+                        SELECT student_id, starts_on, ends_on
+                          FROM student_break
+                         WHERE student_id = ANY(:ids)
+                        """
+                    ),
+                    {"ids": participant_student_ids},
+                )
+                breaks_by_student: dict[int, list[tuple]] = {}
+                for row in breaks_res.fetchall():
+                    breaks_by_student.setdefault(row[0], []).append(
+                        (row[1], row[2])
+                    )
+            else:
+                breaks_by_student = {}
+            slot_tz = ZoneInfo(slot.timezone)
+
             teachers_res = await db.execute(
                 select(LessonSlotTeacher.teacher_id).where(
                     LessonSlotTeacher.slot_id == slot.id,
@@ -189,18 +215,30 @@ async def lesson_occurrence_generator_tick(
                 if was_inserted:
                     summary["generated"] += 1
 
+                occurrence_local_date = scheduled_at.astimezone(slot_tz).date()
                 for student_id in participant_student_ids:
+                    # tsk-1641: дата занятия в местном времени слота попадает
+                    # в ЛЮБОЙ перерыв студента → 'on_break', иначе 'scheduled'.
+                    student_breaks = breaks_by_student.get(student_id, [])
+                    participant_status = (
+                        "on_break"
+                        if any(
+                            starts_on <= occurrence_local_date <= ends_on
+                            for starts_on, ends_on in student_breaks
+                        )
+                        else "scheduled"
+                    )
                     p_result = await db.execute(
                         text(
                             """
                             INSERT INTO lesson_occurrence_participant
                                 (occurrence_id, student_id, status)
-                            VALUES (:oid, :sid, 'scheduled')
+                            VALUES (:oid, :sid, :status)
                             ON CONFLICT (occurrence_id, student_id) DO NOTHING
                             RETURNING id
                             """
                         ),
-                        {"oid": occurrence_id, "sid": student_id},
+                        {"oid": occurrence_id, "sid": student_id, "status": participant_status},
                     )
                     if p_result.fetchone() is not None:
                         summary["participants_synced"] += 1

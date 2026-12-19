@@ -25,3 +25,4 @@ read-only подсчёт фильтра крона → DUE_PAID=25 (ровно �
 (full_name=NULL, email=NULL, без подписки) новым условием EXISTS платной подписки отсечён.
 Локально: 7 тестов tsk-1637 (в т.ч. «крон не трогает без подписки» и
 «include_unpaid=true возвращает») + регрессия reengage/messenger channels — 39 passed.
+Проверил: lesson_occurrence_generator_tick → ученик с перерывом, охватывающим дату будущего занятия, получает статус on_break, без перерыва — scheduled → тесты 2/2 новых зелёные (test_lesson_calendar_tsk428 -k on_break/break_outside); 3 падения operating_hours предсуществующие на чистом main (проверено stash)
