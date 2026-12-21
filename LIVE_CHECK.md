@@ -13,3 +13,4 @@
 
 Скриншот неприменим (CLI-стенды, метрики в отчётах). Код приложения не менялся —
 меняются только docs/qa + `scripts/export_tutor_dialogs.py` (read-only выгрузка).
+Проверил: прод learn.victor-komlev.ru → tsk-1395 цепочки применены в /opt/lms/.env (бэкап .env.bak-tsk1395-202612210949): судья/фидбек 1017→terra→luna, наставник kimi→0731→luna→1017 → рестарт lms.service (09:50 UTC) → is-active, 0 ERROR, llm_chain_check запущен (первый проход через 5 мин)
