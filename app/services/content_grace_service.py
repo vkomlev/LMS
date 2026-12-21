@@ -831,6 +831,28 @@ def _walk_sequence_legacy(nodes: Dict[int, _Node], root_id: int) -> List[_Item]:
     return sequence
 
 
+def _node_completed_before(item: _Item, node_items: Sequence[_Item]) -> bool:
+    """tsk-1645: узел темы завершён К МОМЕНТУ появления элемента.
+
+    Завершённым считается узел, в котором все элементы, существовавшие к
+    моменту появления `item` (`created_at IS NULL` — «существовало всегда» —
+    тоже блокирует, если не закрыто), имеют зачёт. Незакрытый старый
+    элемент — признак «тема в работе»: ученик её ещё встретит в потоке, и
+    досыпка ему обязательна. Ручной пропуск (`status='skipped'`) учителя
+    здесь работает как обычный зачёт, но одиночный пропуск в непройденной
+    теме завершённости не создаёт — незакрытые соседи узел «в работе»
+    держат.
+    """
+    if item.created_at is None:
+        return False
+    for other in node_items:
+        if other is item:
+            continue
+        if (other.created_at is None or other.created_at < item.created_at) and not other.done:
+            return False
+    return True
+
+
 def _graced_by_position(nodes: Dict[int, _Node], root_id: int) -> List[_Item]:
     """tsk-1261: элементы, появившиеся ПОЗАДИ ученика, — не долг.
 
@@ -843,6 +865,13 @@ def _graced_by_position(nodes: Dict[int, _Node], root_id: int) -> List[_Item]:
       по порядку видно, что ученик уже решал темы после позиции подкурса;
     * задания вставлены в середину пройденной темы (10363–10382, 07.09) —
       правило узла отключалось от одного пропущенного старого задания.
+
+    tsk-1645: критерий «ушёл вперёд» применяется только к узлу, завершённому
+    к моменту появления X (`_node_completed_before`). Иначе правило понижало
+    досыпку в ТЕКУЩУЮ тему идущего в срок ученика: зачёты позже позиции
+    вставки в той же теме читались как «ушёл вперёд», хотя ученик стоял на
+    этой теме (импорт 14008–14028 от 18.11: десятки учеников, сдающих в срок,
+    получили пропуски новых заданий своей живой темы).
 
     Пропущенное ДО вставки при этом остаётся долгом: прощается только
     появившееся позже, чем ученик ушёл дальше. Элементы без даты появления
@@ -868,6 +897,7 @@ def _graced_by_position(nodes: Dict[int, _Node], root_id: int) -> List[_Item]:
             and item.created_at is not None
             and node_earliest is not None
             and node_earliest < item.created_at
+            and _node_completed_before(item, nodes[item.course_id].own)
         ):
             graced.append(item)
         if item.done and item.done_at is not None:

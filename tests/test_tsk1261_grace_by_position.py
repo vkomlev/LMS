@@ -27,7 +27,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from app.services.content_grace_service import compute_graced_items
+from app.services.content_grace_service import (
+    _graced_by_position,
+    _Item,
+    _Node,
+    compute_graced_items,
+)
 from tests.test_tsk692_content_grace import (
     _complete_material,
     _enroll,
@@ -39,6 +44,44 @@ from tests.test_tsk692_content_grace import (
 
 LONG_AGO = datetime(2026, 1, 10, 12, 0, tzinfo=timezone.utc)
 INSERTED = datetime(2026, 6, 20, 12, 0, tzinfo=timezone.utc)
+
+
+def test_unit_ahead_requires_finished_node():
+    """tsk-1645 (unit): зачёты правее в незавершённом узле — не «ушёл вперёд»."""
+    undone_old = _Item("task", 1, 10, 1, None, done=False, done_at=None)
+    inserted = _Item("task", 3, 10, 3, INSERTED, done=False, done_at=None)
+    done_tail = _Item(
+        "task", 4, 10, 4, None, done=True, done_at=LONG_AGO + timedelta(days=2)
+    )
+    nodes = {10: _Node(own=[undone_old, inserted, done_tail])}
+    assert not _graced_by_position(nodes, 10)
+
+
+def test_unit_ahead_graces_finished_node():
+    """tsk-1645 (unit, регрессия): завершённый узел — вставленное понижается."""
+    done_old = _Item("task", 1, 10, 1, None, done=True, done_at=LONG_AGO)
+    inserted = _Item("task", 3, 10, 3, INSERTED, done=False, done_at=None)
+    done_tail = _Item(
+        "task", 4, 10, 4, None, done=True, done_at=LONG_AGO + timedelta(days=2)
+    )
+    nodes = {10: _Node(own=[done_old, inserted, done_tail])}
+    assert [i.item_id for i in _graced_by_position(nodes, 10)] == [3]
+
+
+def test_unit_manual_skip_does_not_inflate_ahead_in_unfinished_node():
+    """tsk-1645 (unit): ручной skipped — зачёт с границей T, но в незавершённой
+    теме «вперёд» не раздувает: незакрытые соседи держат узел «в работе»."""
+    undone_old = _Item("task", 1, 10, 1, None, done=False, done_at=None)
+    # Ручной пропуск учителем: done со временем skipped_at.
+    skipped_mid = _Item(
+        "task", 2, 10, 2, None, done=True, done_at=LONG_AGO + timedelta(days=1)
+    )
+    inserted = _Item("task", 3, 10, 3, INSERTED, done=False, done_at=None)
+    done_tail = _Item(
+        "task", 4, 10, 4, None, done=True, done_at=LONG_AGO + timedelta(days=2)
+    )
+    nodes = {10: _Node(own=[undone_old, skipped_mid, inserted, done_tail])}
+    assert not _graced_by_position(nodes, 10)
 
 
 async def _link(db, parent_id: int, child_id: int, order_number: int) -> None:
@@ -117,14 +160,20 @@ async def test_far_topic_pass_does_not_grace_unvisited_topic(db):
 
 
 @pytest.mark.asyncio
-async def test_task_inserted_mid_topic_graced_despite_old_skip(db):
-    """Случай 2: вставка в середину темы при одном пропущенном старом задании."""
-    topic = await _new_course(db, "tsk1261 тема")
+async def test_task_inserted_into_unfinished_topic_stays_required(db):
+    """tsk-1645: вставка в середину НЕЗАВЕРШЁННОЙ темы не прощается.
+
+    Зачёты позже позиции вставки в той же теме — не «ушёл вперёд», а «тема
+    в работе» (живой вред: импорт 14008–14028 зацепил десятки идущих в срок).
+    Задание, которое ученик пропустил, остаётся его долгом — и новое тоже:
+    он эту тему ещё встретит в потоке.
+    """
+    topic = await _new_course(db, "tsk1645 тема в работе")
     skipped_old = await _task(db, course_id=topic, position=1, created_at=None)
     done_old = await _task(db, course_id=topic, position=2, created_at=None)
     tail_old = await _task(db, course_id=topic, position=4, created_at=None)
 
-    student = await _new_student(db, "пропустил одно")
+    student = await _new_student(db, "тема в работе")
     await _enroll(db, student, topic)
     await _pass(db, student, done_old, topic, topic, LONG_AGO + timedelta(days=1))
     await _pass(db, student, tail_old, topic, topic, LONG_AGO + timedelta(days=2))
@@ -133,11 +182,54 @@ async def test_task_inserted_mid_topic_graced_despite_old_skip(db):
     await db.commit()
 
     graced = await compute_graced_items(db, student, topic)
-    assert inserted in graced.tasks, (
-        "Задание, вставленное перед уже решённым, не должно становиться долгом "
-        "из-за одного старого пропуска"
+    assert inserted not in graced.tasks, (
+        "Досыпка в незавершённую тему (есть незакрытый старый элемент) "
+        "обязана оставаться обязательной, даже если зачёты стоят позже позиции"
     )
     assert skipped_old not in graced.tasks
+
+
+@pytest.mark.asyncio
+async def test_task_inserted_into_completed_topic_still_graced(db):
+    """tsk-1645 регрессия: тема завершена к моменту вставки — досыпка прощается."""
+    topic = await _new_course(db, "tsk1645 тема пройдена")
+    first = await _task(db, course_id=topic, position=1, created_at=None)
+    tail = await _task(db, course_id=topic, position=4, created_at=None)
+
+    student = await _new_student(db, "тему прошёл")
+    await _enroll(db, student, topic)
+    await _pass(db, student, first, topic, topic, LONG_AGO + timedelta(days=1))
+    await _pass(db, student, tail, topic, topic, LONG_AGO + timedelta(days=2))
+
+    inserted = await _task(db, course_id=topic, position=3, created_at=INSERTED)
+    await db.commit()
+
+    graced = await compute_graced_items(db, student, topic)
+    assert inserted in graced.tasks, (
+        "Досыпка в завершённую тему по-прежнему понижается (регрессия tsk-1261)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_batch_done_insertion_still_graced(db):
+    """tsk-1645: массовый (пакетный) зачёт закрывает узел — досыпка прощается."""
+    topic = await _new_course(db, "tsk1645 пакетный зачёт")
+    first = await _task(db, course_id=topic, position=1, created_at=None)
+    tail = await _task(db, course_id=topic, position=4, created_at=None)
+
+    student = await _new_student(db, "пакетный зачёт")
+    await _enroll(db, student, topic)
+    # Все зачёты — в одну секунду, как при массовой записи 22.07.
+    await _pass(db, student, first, topic, topic, LONG_AGO)
+    await _pass(db, student, tail, topic, topic, LONG_AGO)
+
+    inserted = await _task(db, course_id=topic, position=3, created_at=INSERTED)
+    await db.commit()
+
+    graced = await compute_graced_items(db, student, topic)
+    assert inserted in graced.tasks, (
+        "Пакетный зачёт закрывает узел: досыпка в такую тему понижается"
+    )
 
 
 @pytest.mark.asyncio
