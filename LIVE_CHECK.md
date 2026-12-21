@@ -12,3 +12,4 @@ test_missed_lesson_increases_the_volume, test_catch_up_has_a_ceiling,
 test_unreachable_norm_is_shown_honestly) воспроизводятся на чистом HEAD.
 
 Выкат НЕ выполнялся: рестарт lms.service оператор согласует отдельно.
+Проверил: прод learn.victor-komlev.ru → выкат tsk-1645 (7e89ca8) + tsk-1646 (02343ca) + tsk-1643-LMS (f1b37d2) рестартом 13:21 UTC → is-active, 0 ERROR, /auth 200, requirement_override_sync работает (students=4, inserted=0)
