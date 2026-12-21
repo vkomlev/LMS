@@ -1,16 +1,14 @@
-# LIVE_CHECK — tsk-1395 (дневной замер маршрутов к моделям)
+# LIVE_CHECK — 2026-12-21 (tsk-1645, tsk-1646)
 
-Проверил: 2026-12-19 ~21:35–22:45 Екб, живые вызовы через боевые транспорты (`app/services/llm`,
-ключи из .env; kimi-direct — прямой API с ключом прод-.env через ssh, секреты не печатались):
+Проверил: фиксы grace_ahead и яруса extra ДЗ прогнаны по живой тестовой БД
+(fixture `db`, реальный PostgreSQL через conftest) — интеграционные тесты
+`tests/test_tsk1261_grace_by_position.py`, `tests/test_tsk1361_requirement_override.py`,
+`tests/test_tsk1646_homework_extra_tier.py` + регрессия
+`test_tsk692_content_grace.py`, `test_tsk741_homework.py`, `test_tsk1005_homework_history.py`,
+`test_homework_minutes_tsk867.py`, `test_tsk1177_reengage_nudge.py`:
+158 passed, 4 предсуществующих дата-зависимых падения
+(test_tsk741_homework: test_full_program_does_not_ask_for_more,
+test_missed_lesson_increases_the_volume, test_catch_up_has_a_ceiling,
+test_unreachable_norm_is_shown_honestly) воспроизводятся на чистом HEAD.
 
-- Гейт роли: 5 кандидатов наставника × 2 образца × 2 прогона — 4 прошли, `z-ai/glm-5.3-flash`
-  дисквалифицирован (поддакивание неверному 29470, сессия 219).
-- Replay на 103 ходах 27 свежих прод-диалогов (выгрузка read-only с прода) × 5 моделей
-  с судьёй terra — отчёты `docs/qa/2026-12-19-tutor-replay-bakeoff-{kimi,cr}.md`.
-- Стенд судьи (`--judge`, боевой промпт) × 6 моделей + проба подлинности (id/самоназвание/токены).
-- Баланс CloseRouter до/после зафиксирован: $3.6527 → $3.4288 (−$0.224).
-- Боевые цепочки, `/opt/lms/.env` и прод не тронуты (только SELECT на чтение диалогов).
-
-Скриншот неприменим (CLI-стенды, метрики в отчётах). Код приложения не менялся —
-меняются только docs/qa + `scripts/export_tutor_dialogs.py` (read-only выгрузка).
-Проверил: прод learn.victor-komlev.ru → tsk-1395 цепочки применены в /opt/lms/.env (бэкап .env.bak-tsk1395-202612210949): судья/фидбек 1017→terra→luna, наставник kimi→0731→luna→1017 → рестарт lms.service (09:50 UTC) → is-active, 0 ERROR, llm_chain_check запущен (первый проход через 5 мин)
+Выкат НЕ выполнялся: рестарт lms.service оператор согласует отдельно.

@@ -625,6 +625,15 @@ async def issue(
     # за обязательным, без надбавок. Только при автоматическом расчёте: явное
     # число преподавателя — его решение целиком; на окне «только теория» и
     # без измеренного веса яруса нет.
+    #
+    # tsk-1646: разрыв меряем между ПЛАНОВЫМ нормативом и ФАКТОМ, а не между
+    # целью и нормативом. Нагон за пропуски занятий (tsk-914) поднимает
+    # норматив до цели, и «target = minutes = 90 при факте 60» (ученик 4508)
+    # гасило рекомендацию у неработающего. Порог _EXTRA_TIER_MIN_MINUTES
+    # остаётся для идущих в срок; отстающим (по тому же критерию, что и
+    # «on_track» в расчёте нормы, — факт ниже цели, — или с просроченной
+    # выдачей) хватает бюджета в одну минуту: короткое окно не должно
+    # добивать рекомендацию (ученик 4675: бюджет 4 мин при разрыве 22).
     extra_items: list[dict[str, Any]] = []
     extra_budget: Optional[int] = None
     if (
@@ -635,24 +644,35 @@ async def issue(
         and not short_window
         and minutes_budget is not None
         and effort_table is not None
-        and plan.target_minutes_per_week is not None
         and plan.minutes_per_week is not None
-        and plan.target_minutes_per_week > plan.minutes_per_week
+        and plan.fact_minutes_per_week is not None
+        and plan.target_minutes_per_week is not None
     ):
-        gap_per_week = plan.target_minutes_per_week - plan.minutes_per_week
-        extra_budget = int(round(gap_per_week * share))
-        if extra_budget >= _EXTRA_TIER_MIN_MINUTES:
-            extra_items = await _next_items(
-                db,
-                student_id=student_id,
-                limit=max(volume, 1),
-                minutes_budget=extra_budget,
-                effort_table=effort_table,
-                exclude={(i["kind"], int(i["item_id"])) for i in items},
-                theory_ahead=False,
+        gap_per_week = plan.minutes_per_week - plan.fact_minutes_per_week
+        behind = plan.fact_minutes_per_week < plan.target_minutes_per_week
+        overdue = False
+        if not behind:
+            # Действующая выдача с истёкшим сроком и несданными пунктами —
+            # тот же критерий, что в сводке преподавателя (`is_overdue`).
+            status = await status_for_students(
+                db, student_ids=[student_id], now=moment
             )
-        else:
-            extra_budget = None
+            overdue = bool(status.get(student_id, {}).get("is_overdue"))
+        if gap_per_week > 0:
+            min_budget = 1 if (behind or overdue) else _EXTRA_TIER_MIN_MINUTES
+            extra_budget = int(round(gap_per_week * share))
+            if extra_budget >= min_budget:
+                extra_items = await _next_items(
+                    db,
+                    student_id=student_id,
+                    limit=max(volume, 1),
+                    minutes_budget=extra_budget,
+                    effort_table=effort_table,
+                    exclude={(i["kind"], int(i["item_id"])) for i in items},
+                    theory_ahead=False,
+                )
+            else:
+                extra_budget = None
 
     await db.execute(
         text(
