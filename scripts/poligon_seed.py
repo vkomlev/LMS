@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 from pathlib import Path
@@ -527,14 +528,16 @@ async def seed_course_content(conn) -> None:
                 ),
                 {
                     "uid": f"{uid_prefix}:{suffix}",
-                    "content": task_content,
+                    # asyncpg-кодек jsonb требует строку: драйвер применяет JSONB-энкодер
+                    # к параметру ещё до серверного CAST, поэтому dict не пройдёт (tsk-полigon-content).
+                    "content": json.dumps(task_content, ensure_ascii=False),
                     "course": course_id,
                     "diff": diff_ids[diff_uid],
-                    "rules": rules,
+                    "rules": json.dumps(rules, ensure_ascii=False),
                     "max_score": rules["max_score"],
                     "pos": pos,
                     "req": req_level,
-                    "prov": provenance_task,
+                    "prov": json.dumps(provenance_task, ensure_ascii=False),
                 },
             )
         for pos, (suffix, title, text_body) in enumerate(materials, start=1):
@@ -549,10 +552,10 @@ async def seed_course_content(conn) -> None:
                 {
                     "course": course_id,
                     "title": title,
-                    "content": {"text": text_body},
+                    "content": json.dumps({"text": text_body}, ensure_ascii=False),
                     "pos": pos,
                     "uid": f"{uid_prefix}:{suffix}",
-                    "prov": provenance_mat,
+                    "prov": json.dumps(provenance_mat, ensure_ascii=False),
                 },
             )
         logger.info(
