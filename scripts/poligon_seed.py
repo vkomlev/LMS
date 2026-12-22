@@ -521,7 +521,8 @@ async def seed_course_content(conn) -> None:
                     "INSERT INTO tasks (external_uid, task_content, course_id, difficulty_id, "
                     "solution_rules, max_score, order_position, is_active, requirement_level, "
                     "content_provenance) "
-                    "VALUES (:uid, :content, :course, :diff, :rules, :max_score, :pos, true, :req, :prov) "
+                    "VALUES (:uid, CAST(:content AS jsonb), :course, :diff, CAST(:rules AS jsonb), "
+                    ":max_score, :pos, true, :req, CAST(:prov AS jsonb)) "
                     "ON CONFLICT (external_uid) DO NOTHING"
                 ),
                 {
@@ -541,7 +542,8 @@ async def seed_course_content(conn) -> None:
                 text(
                     "INSERT INTO materials (course_id, title, type, content, order_position, "
                     "is_active, requirement_level, placement, external_uid, content_provenance) "
-                    "VALUES (:course, :title, 'text', :content, :pos, true, 'recommended', 'head', :uid, :prov) "
+                    "VALUES (:course, :title, 'text', CAST(:content AS jsonb), :pos, true, "
+                    "'recommended', 'head', :uid, CAST(:prov AS jsonb)) "
                     "ON CONFLICT (course_id, external_uid) DO NOTHING"
                 ),
                 {
