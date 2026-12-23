@@ -597,6 +597,10 @@ async def seed_promo_codes(conn) -> None:
     deploy/poligon/new-code/ в LMS и SPW репозиториях), создаётся собственной
     Alembic-миграцией. Если миграция ещё не применена — сид пропускает этот
     шаг с явным предупреждением, а не падает.
+
+    Дубль-редемпшн STUDENT20 для student-01 идемпотентен: сначала удаляются
+    существующие редемпшны (user_id, 'STUDENT20'), затем вставляется ровно 2
+    строки — повторные прогоны не накапливают дубли.
     """
     if not await _table_exists(conn, "poligon_promo_codes"):
         logger.warning(
@@ -625,14 +629,22 @@ async def seed_promo_codes(conn) -> None:
     )
     student_id = student_row.scalar_one_or_none()
     if student_id is not None:
-        for _ in range(2):
-            await conn.execute(
-                text(
-                    "INSERT INTO poligon_promo_redemptions (user_id, promo_code) "
-                    "VALUES (:u, 'STUDENT20')"
-                ),
-                {"u": student_id},
-            )
+        # Идемпотентность: сначала удаляем дубли от прошлых прогонов,
+        # затем вставляем ровно 2 строки независимо от текущего состояния.
+        await conn.execute(
+            text(
+                "DELETE FROM poligon_promo_redemptions "
+                "WHERE user_id = :u AND promo_code = 'STUDENT20'"
+            ),
+            {"u": student_id},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO poligon_promo_redemptions (user_id, promo_code) "
+                "VALUES (:u, 'STUDENT20'), (:u, 'STUDENT20')"
+            ),
+            {"u": student_id},
+        )
 
 
 async def run(tier: str, do_reset: bool) -> None:
