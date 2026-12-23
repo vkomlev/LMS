@@ -26,3 +26,12 @@ test_tsk1376_*) против актуального main.
 
 Выкат НЕ выполнялся: рестарт lms.service оператор согласует окном 20:00 МСК;
 послевыкатные проверки — в C:\Temp\chip-tsk1589\deploy-note.md.
+
+# LIVE_CHECK — 2026-12-23 выкат tsk-1589 (acbe95b)
+
+Проверил: прод lms-spw-vds → выкат acbe95b рестартом ~17:10 UTC → is-active lms,
+/health HTTP 200 (с 1-й попытки), в app.log после рестарта 0 ERROR; свежие
+code_review в llm_usage_event — ok на deepseek (1 065 tok in); 0 LLM_CHAIN_ALERT.
+Тестовый прогон судьи terra → 5/5 HTTP 502/503 provider_unavailable, при этом
+auto/stable тоже 6/6 503 — весь upstream terra у CloseRouter временно лежит,
+закреп не при чём, цепочка судьи переживает переходом на следующую модель.
