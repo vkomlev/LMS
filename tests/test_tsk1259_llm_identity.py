@@ -33,6 +33,9 @@ MSG_1015 = (
     ("anthropic/claude-sonnet-4.6", "msg_011CgEByKg2x2YhdneDLImEA"),
     ("openai/gpt-5.5", "chatcmpl-1791630205200016881"),
     ("openai/gpt-5.6-sol", "resp_04f7634e3a6c0fda016aca1c6ab34c8190a"),
+    # tsk-1589: конверт CloseRouter `chatcmpl-crp<base36>-<24 цифры>` — легитимен
+    # (образец из llm_usage_event).
+    ("openai/gpt-6.1-terra", "chatcmpl-crp14a1z-2026111809214217453088"),
     ("google/gemini-3.7-flash", "chatcmpl-d292757b-a8d8-4555-9584-a1d2eea"),
     # tsk-1321: вид id Google с 12.10 — 27 цифр и буквы, без дефисов.
     ("google/gemini-3.7-flash", "chatcmpl-202610121132240770856628268d9d6BZYbOcRk"),
@@ -54,6 +57,12 @@ def test_genuine_ids_pass(model: str, rid: str | None) -> None:
     # tsk-1376 (27.10): «Kiro» под sonnet-5 и подмена под opus-5 — msg_<32 hex>.
     ("anthropic/claude-sonnet-5", "msg_1ab45485c60e4f8ba03aaf50"),
     ("anthropic/claude-opus-5", "msg_3d9ea214367044f98c6217892c7a6e5b"),
+    # tsk-1589: формат конверта строгий — пустой base36, короткий хвост, хвост
+    # после цифр и чужой префикс это по-прежнему подмена.
+    ("openai/gpt-6.1-terra", "chatcmpl-crp-2026111809214217453088"),
+    ("openai/gpt-6.1-terra", "chatcmpl-crp14a1z-202611"),
+    ("openai/gpt-6.1-terra", "chatcmpl-crp14a1z-2026111809214217453088-x"),
+    ("openai/gpt-6.1-terra", "chatcmpl-abc14a1z-2026111809214217453088"),
 ])
 def test_foreign_ids_are_mismatch(model: str, rid: str) -> None:
     with pytest.raises(LLMIdentityMismatch):
