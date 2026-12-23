@@ -13,3 +13,16 @@ test_unreachable_norm_is_shown_honestly) воспроизводятся на ч�
 
 Выкат НЕ выполнялся: рестарт lms.service оператор согласует отдельно.
 Проверил: прод learn.victor-komlev.ru → выкат tsk-1645 (7e89ca8) + tsk-1646 (02343ca) + tsk-1643-LMS (f1b37d2) рестартом 13:21 UTC → is-active, 0 ERROR, /auth 200, requirement_override_sync работает (students=4, inserted=0)
+
+# LIVE_CHECK — 2026-12-23 (tsk-1589, гейт личности LLM + закреп Terra)
+
+Проверил: стенд-проба CloseRouter (прод-ключ, ~90 вызовов) живьём: provider-7
+для openai/gpt-6.1-terra — 25/25, вход ровно 2 056 токенов на промпт 7 231
+символ (чисто, 0 отказов); кандидаты luna (provider-16/28/53/58) мертвы 502/503,
+provider-40 нестабилен 6/10. Формат конверта chatcmpl-crp<base36>-<24 цифры>
+подтверждён реальными id из прод-БД llm_usage_event. Регекс сверен с ними,
+юнит-тесты 88/88 (test_tsk1259_llm_identity, test_tsk1453_model_routes,
+test_tsk1376_*) против актуального main.
+
+Выкат НЕ выполнялся: рестарт lms.service оператор согласует окном 20:00 МСК;
+послевыкатные проверки — в C:\Temp\chip-tsk1589\deploy-note.md.
