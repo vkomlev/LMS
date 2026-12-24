@@ -12,6 +12,7 @@ tsk-930: admin-выдача ссылки входа ученику вручну�
 """
 from __future__ import annotations
 
+import os
 import random
 from datetime import datetime, timedelta, timezone
 
@@ -56,6 +57,56 @@ async def _user(db, role: str | None, *, with_email: bool = True) -> tuple[int, 
 
 def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.asyncio
+async def test_service_api_key_issues_link_with_null_issued_by(db, client):
+    """tsk-1651: сервисный X-API-Key (ContentBackbone/TG) больше не падает 500
+    (FK users.id=0) — выдача разрешена, issued_by_user_id=NULL, audit помечен
+    сервисной выдачей, ссылка рабочая и логинит именно ученика."""
+    from app.models.magic_link import MagicLink
+
+    student_id, _ = await _user(db, "student", with_email=False)
+    service_headers = {
+        "X-API-Key": os.getenv("VALID_API_KEYS", "").split(",")[0].strip()
+    }
+
+    resp = await client.post(
+        f"/api/v1/admin/students/{student_id}/issue-login-link",
+        headers=service_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["student_id"] == student_id
+    assert body["issued_by_user_id"] is None
+    assert "/auth/magic-link/consume?token=" in body["url"]
+
+    link = (
+        await db.execute(select(MagicLink).where(MagicLink.user_id == student_id))
+    ).scalar_one()
+    assert link.issued_by_user_id is None
+
+    events = (
+        await db.execute(
+            select(AuditEvent).where(
+                AuditEvent.event_type == "auth.admin.login_link_issued",
+                AuditEvent.user_id == student_id,
+            )
+        )
+    ).scalars().all()
+    assert len(events) == 1
+    assert events[0].details["issued_by_user_id"] is None
+    assert events[0].details["issued_by_service"] is True
+    assert events[0].details["service_key_fp"]
+
+    token = body["url"].rsplit("token=", 1)[1]
+    verify = await client.post("/api/v1/auth/magic-link/verify", json={"token": token})
+    assert verify.status_code == 200, verify.text
+
+    from app.services.auth.session_service import validate_session
+    session = await validate_session(db, verify.json()["access_token"])
+    assert session is not None
+    assert session.user_id == student_id
 
 
 @pytest.mark.asyncio

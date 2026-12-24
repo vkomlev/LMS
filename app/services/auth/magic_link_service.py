@@ -64,7 +64,7 @@ async def create_magic_link(
 async def create_magic_link_for_user(
     db: AsyncSession,
     user_id: int,
-    issued_by_user_id: int,
+    issued_by_user_id: int | None,
     ttl_hours: int = ADMIN_ISSUED_TTL_HOURS,
 ) -> tuple["MagicLink", str]:
     """Admin-выдача (tsk-930): токен напрямую на `user_id`, без email.
@@ -74,6 +74,9 @@ async def create_magic_link_for_user(
     email/identity_link — ровно случай ученика без привязанной почты и ВК.
     TTL длиннее (по умолчанию 24 ч): передача ссылки «в лс» не мгновенна.
     Возвращает (строка БД, СЫРОЙ hex-токен) — токен виден вызывающему один раз.
+
+    `issued_by_user_id=None` — выдача сервисным X-API-Key (tsk-1651): у
+    сервисного токена нет users.id, колонка nullable.
     """
     raw = os.urandom(_TOKEN_BYTES)
     link = MagicLink(
