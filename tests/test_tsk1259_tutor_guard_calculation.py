@@ -11,8 +11,9 @@ from __future__ import annotations
 import pytest
 
 from app.services.ai_tutor.answer_guard import (
-    BLOCKED_NOTICE,
+    ANSWER_BLOCKED_NOTICE,
     TutorStreamGuard,
+    blocked_notice,
     judge_text_line,
     leaks_answer,
     _answer_tokens,
@@ -107,7 +108,11 @@ def test_session_219_answer_never_reaches_student(step: int, answers: list[str])
     assert guard.blocked
     assert "29.47" not in shown and "29 47" not in shown
     assert "Копейки: 47" not in shown
-    assert shown.endswith(BLOCKED_NOTICE)
+    # Слив расчёта на данных задания — заглушка про готовое решение (tsk-1658),
+    # а не про программу: константа проверяется явно, не через blocked_notice.
+    assert guard.hit and guard.hit.reason.startswith("расчёт")
+    assert shown.endswith(blocked_notice(guard.hit.reason))
+    assert shown.endswith(ANSWER_BLOCKED_NOTICE)
     # Начало разговора не съедено: страж режет с места расчёта.
     assert shown.startswith("Отлично, теперь всё ясно!")
 

@@ -1,0 +1,75 @@
+{
+  "verdict": "NEEDS_WORK",
+  "summary": "По диффу P0/P1 не найдено. stream_options добавляется только в ветке kimi-direct и только при stream=True. Метка usage_missing ограничена тем же провайдером. Все три показанных места возврата заглушки с переменной reason переведены на blocked_notice. Остались замечания: ослабленная проверка в тесте tsk-1259, не подтверждённое на реальной платформе поведение include_usage и мелкие пробелы в тестах и тексте. Статически, без кода вне диффа, не проверены: полный список строк reason у стража, разбор usage-кадров в client.stream и наличие других потребителей BLOCKED_NOTICE. Тесты не запускались.",
+  "findings": [
+    {
+      "severity": "P2",
+      "location": "tests/test_tsk1259_tutor_guard_calculation.py, test_session_219_answer_never_reaches_student",
+      "problem": "Проверка заглушки стала тавтологичной: ожидаемое значение вычисляется той же функцией blocked_notice и из того же reason, что и в проде. Если префикс причины «расчёт…» изменится или распознается неверно и ученик получит BLOCKED_NOTICE про программу, тест всё равно пройдёт. Это как раз дефект tsk-1658.",
+      "evidence": "Было `assert shown.endswith(BLOCKED_NOTICE)`, стало `assert shown.endswith(blocked_notice(guard.hit.reason))`. Тест test_blocked_notice_dispatches_on_reason проверяет только вручную написанные строки, а не те, что реально выдаёт страж.",
+      "fix": "Явно проверять `shown.endswith(ANSWER_BLOCKED_NOTICE)` и импортировать константу в шапке файла вместо локального импорта внутри теста."
+    },
+    {
+      "severity": "P3",
+      "location": "app/services/llm/client.py, _body (stream_options) и tests/test_tsk1657_1658_tutor_guard.py, _kimi_stream",
+      "problem": "Артефакт не подтверждает, что реальная платформа kimi-direct принимает stream_options и присылает usage в том формате, который разбирает клиент. Значит, достижение цели tsk-1657 (ненулевой tokens_in) пока не доказано.",
+      "evidence": "_kimi_stream — синтетический мок с предположением «OpenAI: usage приходит последним кадром с пустым choices». Обработчик в тестах отдаёт заданные кадры независимо от того, что ушло в теле запроса. Записанного ответа реальной платформы в диффе нет.",
+      "fix": "До или сразу после выката сделать один живой потоковый вызов kimi-direct: убедиться, что нет ошибки 4xx, tokens_in > 0 и usage_missing отсутствует. Реальные кадры можно сохранить как фикстуру теста."
+    },
+    {
+      "severity": "P3",
+      "location": "tests/test_tsk1657_1658_tutor_guard.py, test_kimi_stream_requests_include_usage",
+      "problem": "Новые тесты не проверяют, что другие провайдеры не получают stream_options и метку usage_missing. Ограничение области изменения этими тестами не закреплено.",
+      "evidence": "Все три теста tsk-1657 используют только model=DIRECT. Отрицательная проверка есть лишь для батч-режима того же kimi-direct.",
+      "fix": "Добавить потоковый вызов через другого провайдера (closerouter) без usage-кадра. Проверить, что в теле нет stream_options, а в meta нет usage_missing."
+    },
+    {
+      "severity": "P3",
+      "location": "app/services/ai_tutor/answer_guard.py, ANSWER_BLOCKED_NOTICE",
+      "problem": "Текст для ученика написан только в мужском роде, и ученицы получат обращение в неверном роде.",
+      "evidence": "«разберём шаг, где ты застрял», «на каком месте запутался?».",
+      "fix": "Переформулировать без родовых форм, например: «давай разберём шаг, на котором возникла трудность: напиши своими словами, что уже получилось попробовать и что осталось непонятным». Тест, ищущий «застрял», поправить соответственно."
+    }
+  ],
+  "confidence": "medium",
+  "_meta": {
+    "model": "sonnet",
+    "total_cost_usd": 0.0533155,
+    "usage": {
+      "input_tokens": 4,
+      "cache_creation_input_tokens": 7479,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 3461,
+      "output_tokens_details": {
+        "thinking_tokens": 1929
+      },
+      "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 7479
+      },
+      "inference_geo": "global",
+      "iterations": [
+        {
+          "input_tokens": 4,
+          "output_tokens": 3461,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 7479,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 7479,
+            "ephemeral_1h_input_tokens": 0
+          },
+          "type": "message"
+        }
+      ],
+      "speed": "standard",
+      "fallback_credit": null
+    },
+    "duration_sec": 25.1,
+    "path": "D:\\Work\\LMS\\reviews\\claude-tsk1657-1658-tutor-guard-20261224-145838.json"
+  }
+}

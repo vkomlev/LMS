@@ -273,6 +273,11 @@ def _body(
         body["model"] = kimi_direct.bare_model(model)
         body["temperature"] = 1
         body.update(kimi_direct.extra_body())
+        if stream:
+            # tsk-1657: без этого флага платформа не присылает usage-кадры в потоке
+            # (11/11 tutor-вызовов за неделю 17–23.12 сошли с tokens_in=0, разбор
+            # 24.12), и гейт раздутого входа (tsk-1376) был слеп.
+            body["stream_options"] = {"include_usage": True}
     return body
 
 
@@ -658,12 +663,17 @@ async def stream(
                     yield LLMChunk(delta=tail, model=candidate)
 
                 duration_ms = int((time.monotonic() - started) * 1000)
+                meta = {**_stream_meta(started, first_at, text_len),
+                        "response_id": (response_id or "")[:40]}
+                if cfg.name == kimi_direct.PROVIDER_NAME and tokens_in == 0:
+                    # tsk-1657: честная пометка — include_usage запрошен, но если
+                    # платформа кадр всё же не прислала, гейт раздутого входа по
+                    # этой записи работать не может (видно по учёту, а не по нулю).
+                    meta["usage_missing"] = True
                 await _usage_ok(
                     purpose=purpose, student_id=student_id, model=candidate,
                     provider=cfg.name, tokens_in=tokens_in, tokens_out=tokens_out,
-                    duration_ms=duration_ms, outcome="ok",
-                    meta={**_stream_meta(started, first_at, text_len),
-                          "response_id": (response_id or "")[:40]},
+                    duration_ms=duration_ms, outcome="ok", meta=meta,
                 )
                 yield LLMChunk(
                     done=True, model=candidate, tokens_in=tokens_in,
