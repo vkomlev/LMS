@@ -437,8 +437,13 @@ async def get_students_dashboard(
     db: AsyncSession, *, from_date: str, to_date: str,
     student_id: Optional[int] = None,
     exclude_graduates_test: bool = True,
+    allowed_student_ids: Optional[set[int]] = None,
 ) -> dict[str, Any]:
-    """Агрегаты по ученикам за период + прошлый период + среднее по группе."""
+    """Агрегаты по ученикам за период + прошлый период + среднее по группе.
+
+    tsk-1588: `allowed_student_ids` — ACL-фильтр (кабинет преподавателя):
+    когорта и среднее по группе считаются только по этим ученикам.
+    """
     cur_from, cur_to, prev_from, prev_to = _msk_bounds(from_date, to_date)
     cur = {"from_ts": cur_from, "to_ts": cur_to}
     prev = {"from_ts": prev_from, "to_ts": prev_to}
@@ -469,6 +474,10 @@ async def get_students_dashboard(
     )
     if student_id is not None:
         student_ids = {sid for sid in student_ids if sid == student_id}
+    # tsk-1588: ACL преподавателя — сразу после сборки когорты, чтобы и
+    # среднее по группе, и исключения tsk-1535 считались по своим ученикам.
+    if allowed_student_ids is not None:
+        student_ids &= allowed_student_ids
 
     # tsk-1535: активные подписи на «Выпускник»/«Test» исключаются по
     # умолчанию; с exclude_graduates_test=False дашборд показывает всех.
