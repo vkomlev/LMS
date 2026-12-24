@@ -64,3 +64,16 @@ auto/stable тоже 6/6 503 — весь upstream terra у CloseRouter врем
   на сервере (см. г).
 - (г) Сервер: `ALLOW_PROD_TESTS=1 venv/bin/python -m pytest tests/test_tsk1657_1658_tutor_guard.py`
   → 11 passed (прод-venv, после pip install pytest; тесты БД не пишут).
+
+# LIVE_CHECK — 2026-12-24 (выкат: tsk-1611 + tsk-1651 + tsk-1588)
+
+Мерж в main: tsk-1611 (78a1d94, io comment/value), tsk-1651 (1c5ce65,
+issue-login-link NULL issued_by для сервисного ключа), tsk-1588 (9a32aec,
+гейт teacher на students-dashboard own_only). Конфликтов нет.
+
+Тесты по свежему дереву (main после мержа):
+- test_io_tests_tsk953.py — 35 passed
+- test_tsk930_admin_login_link.py — 7 passed
+- test_methodist_students_dashboard_tsk1588.py + tsk1516 — 29 passed
+
+Послевыкатные live-проверки — ниже по тексту.
