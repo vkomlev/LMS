@@ -35,3 +35,15 @@ code_review в llm_usage_event — ok на deepseek (1 065 tok in); 0 LLM_CHAIN_
 Тестовый прогон судьи terra → 5/5 HTTP 502/503 provider_unavailable, при этом
 auto/stable тоже 6/6 503 — весь upstream terra у CloseRouter временно лежит,
 закреп не при чём, цепочка судьи переживает переходом на следующую модель.
+
+# LIVE_CHECK — 2026-12-24 (tsk-1657/1658, usage kimi-direct + заглушка стража)
+
+Живая проверка выполняется СРАЗУ ПОСЛЕ ВЫКАТА в окне 24.12 (оператор выделил окно):
+(а) health 200, в app.log нет свежих ERROR после рестарта lms.service;
+(б) 1–2 живых tutor-хода: у kimi-direct в llm_usage_event tokens_in > 0 и в meta
+нет usage_missing; если usage-кадр не придёт — флаг usage_missing подтвердит,
+гейт входа для цепочки честно помечен неработающим;
+(в) guard-hit «итоговый ответ к заданию» — живое событие за окно не гарантировано,
+проверяется unit-прогоном tests/test_tsk1657_1658_tutor_guard.py на сервере
+(294 passed в dev-регрессии контура);
+(г) прогон новых тестов на сервере в venv.
