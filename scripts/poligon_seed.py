@@ -41,6 +41,10 @@ from dotenv import load_dotenv  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 
+# Снимок каталога курсов платформы с прода (tsk-1643) — курсы-заглушки.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from poligon_catalog_data import CATALOG  # noqa: E402
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 logger = logging.getLogger(__name__)
 
@@ -234,6 +238,83 @@ async def seed_courses(conn) -> dict[str, int]:
         )
         ids[uid_str] = result.scalar_one()
     return ids
+
+
+async def seed_catalog(conn) -> None:
+    """Полный каталог курсов платформы — заглушки + граф course_parents (tsk-1643).
+
+    Контент не копируется: курсы-заглушки (price=0, access_level=self_guided)
+    с реальными названиями корней и подкурсов, чтобы в кабинете методиста/
+    ученика был виден список курсов как на проде, а агрегация подкурсов по
+    course_parents (resolve_top_roots) тренировалась на полном графе.
+    Идемпотентно: ON CONFLICT (course_uid) + PK (course_id, parent_course_id)
+    у course_parents — повторный прогон без --reset безопасен.
+    """
+    uid_to_id: dict[str, int] = {}
+    for uid_str, title, children in CATALOG:
+        result = await conn.execute(
+            text(
+                "INSERT INTO courses (course_uid, title, price, access_level) "
+                "VALUES (:uid, :title, 0, 'self_guided') "
+                "ON CONFLICT (course_uid) DO UPDATE SET title = EXCLUDED.title "
+                "RETURNING id"
+            ),
+            {"uid": uid_str, "title": title},
+        )
+        parent_id = result.scalar_one()
+        uid_to_id[uid_str] = parent_id
+        for child_uid, child_title, order, transparent in children:
+            result = await conn.execute(
+                text(
+                    "INSERT INTO courses (course_uid, title, price, access_level) "
+                    "VALUES (:uid, :title, 0, 'self_guided') "
+                    "ON CONFLICT (course_uid) DO UPDATE SET title = EXCLUDED.title "
+                    "RETURNING id"
+                ),
+                {"uid": child_uid, "title": child_title},
+            )
+            uid_to_id[child_uid] = result.scalar_one()
+            await conn.execute(
+                text(
+                    "INSERT INTO course_parents (course_id, parent_course_id, order_number, is_transparent) "
+                    "VALUES (:cid, :pid, :ord, :tr) ON CONFLICT DO NOTHING"
+                ),
+                {"cid": uid_to_id[child_uid], "pid": parent_id,
+                 "ord": order, "tr": transparent},
+            )
+    logger.info("Каталог платформы засеян: курсов-заглушек=%d", len(uid_to_id))
+
+
+# Зачисления на корни каталога — чтобы у методиста/учеников «Мои курсы»
+# показывали агрегацию корней, а не единичные подкурсы (tsk-1643).
+_CATALOG_ENROLLMENTS = (
+    ("methodist-01", ("poligon-cat:wp:ruchnoe-testirovanie",
+                      "poligon-cat:wp:osnovy-sql",
+                      "poligon-cat:wp:ege-informatika")),
+    ("student-01", ("poligon-cat:wp:ruchnoe-testirovanie",
+                    "poligon-cat:wp:osnovy-sql")),
+    ("student-02", ("poligon-cat:wp:ege-informatika",)),
+    ("student-03", ("poligon-cat:wp:chat-boty-tg-vk-max",)),
+)
+
+
+async def seed_catalog_enrollments(conn, user_ids: dict[str, int]) -> None:
+    """Зачисляет персон полигона на корневые курсы каталога (идемпотентно)."""
+    for person, uids in _CATALOG_ENROLLMENTS:
+        user_id = user_ids.get(person)
+        if user_id is None:
+            logger.warning("Персона %s не найдена — зачисление пропущено", person)
+            continue
+        for course_uid in uids:
+            await conn.execute(
+                text(
+                    "INSERT INTO user_courses (user_id, course_id, is_active) "
+                    "SELECT :u, c.id, TRUE FROM courses c WHERE c.course_uid = :uid "
+                    "ON CONFLICT DO NOTHING"
+                ),
+                {"u": user_id, "uid": course_uid},
+            )
+    logger.info("Зачисления на каталог созданы: %d персон", len(_CATALOG_ENROLLMENTS))
 
 
 # Уровни сложности — совпадают с scripts/seed_difficulties.py. Лукап по uid:
@@ -671,6 +752,8 @@ async def run(tier: str, do_reset: bool) -> None:
         await seed_roles(conn)
         user_ids = await seed_users(conn)
         course_ids = await seed_courses(conn)
+        await seed_catalog(conn)
+        await seed_catalog_enrollments(conn, user_ids)
         await seed_course_content(conn)
         await seed_sql_practice_inconsistencies(conn)
         await seed_promo_codes(conn)
