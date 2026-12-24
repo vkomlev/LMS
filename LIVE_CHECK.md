@@ -77,3 +77,19 @@ issue-login-link NULL issued_by для сервисного ключа), tsk-158
 - test_methodist_students_dashboard_tsk1588.py + tsk1516 — 29 passed
 
 Послевыкатные live-проверки — ниже по тексту.
+
+## Послевыкатные live-проверки (выполнено 2026-12-24 ~17:10–17:25 UTC, прод 54d2fb4)
+
+- Деплой: deploy.sh под app, restart 17:08 UTC, is-active, /health 200.
+  0 свежих ERROR в app.log (единственный ERROR — Telegram ConnectTimeout
+  13:33 UTC, до выката).
+- Цепочка судьи: LLM_JUDGE_MODELS без terra → deepseek first, gpt-6-luna
+  fallback; рестарт 17:11 UTC; LLMConfigError нет; code_review cron после
+  рестарта отрабатывает успешно (17:08:39, 17:11:22).
+- POST /api/v1/admin/students/2/issue-login-link с сервисным X-API-Key → 201,
+  issued_by_user_id=null (tsk-1651 подтверждён; ссылка не использована).
+- GET /api/v1/methodist/students-dashboard с сервисным ключом → 200 (bypass).
+- Teacher ACL (tsk-1588): создан тестовый преподаватель (user 4703) со связью
+  только к ученику 4501 → 200, students=[4501] (только свой). Тестовый
+  пользователь и связь удалены (по 1 строке из user_session, user_roles,
+  student_teacher_links, identity_link, users).
