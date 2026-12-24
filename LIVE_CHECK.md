@@ -47,3 +47,20 @@ auto/stable тоже 6/6 503 — весь upstream terra у CloseRouter врем
 проверяется unit-прогоном tests/test_tsk1657_1658_tutor_guard.py на сервере
 (294 passed в dev-регрессии контура);
 (г) прогон новых тестов на сервере в venv.
+
+## Результаты живой проверки (2026-12-24, сразу после выката ff04831)
+
+- (а) `systemctl is-active lms` → active; `journalctl -u lms -p err --since 10 min` → пусто;
+  ERROR в /var/log/lms/app.log → 0. /health → 200 ({"status":"ok"}).
+- (б) Живой tutor-вызов kimi-direct (stream, purpose=tutor, прод-конфиг): модель
+  `kimi-direct/kimi-for-coding`, tokens_in=130, tokens_out=68, first_ms=3183.
+  Запись учёта id=37246 (10:15:32 UTC): tokens_in=130, tokens_out=68, outcome=ok,
+  meta {'chars': 118, 'first_ms': 3183, 'response_id': 'chatcmpl-iicADLoC…'} —
+  usage_missing ОТСУТСТВУЕТ. Записи до выката (id 37137/37141) — tokens_in=0, как
+  в диагностике. Гейт раздутого входа по входу для цепочки теперь видит реальный
+  размер.
+- (в) Живого guard-hit «итоговый ответ к заданию» за окно не случилось (не
+  проверялось на живом ученике — событие редкое); сценарий покрыт unit-прогоном
+  на сервере (см. г).
+- (г) Сервер: `ALLOW_PROD_TESTS=1 venv/bin/python -m pytest tests/test_tsk1657_1658_tutor_guard.py`
+  → 11 passed (прод-venv, после pip install pytest; тесты БД не пишут).
