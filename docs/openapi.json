@@ -52698,7 +52698,7 @@
           "methodist_students_dashboard"
         ],
         "summary": "Get Students Dashboard",
-        "description": "Посещаемость, доля трудностей, скорость и дисциплина ДЗ по ученикам.",
+        "description": "Посещаемость, доля трудностей, скорость и дисциплина ДЗ по ученикам.\n\nmethodist/admin — вся когорта; teacher (tsk-1588) — только свои ученики\n(`student_teacher_links`) и среднее по ним; запрошенный student_id вне\nсвоего списка — общий 403, как у детального экрана (не раскрываем ACL).",
         "operationId": "get_students_dashboard_api_v1_methodist_students_dashboard_get",
         "security": [
           {
@@ -52748,6 +52748,18 @@
               "title": "Student Id"
             },
             "description": "Один ученик (опционально)"
+          },
+          {
+            "name": "own_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Ограничить выдачу своими учениками (student_teacher_links)",
+              "default": false,
+              "title": "Own Only"
+            },
+            "description": "Ограничить выдачу своими учениками (student_teacher_links)"
           },
           {
             "name": "exclude_graduates_test",
