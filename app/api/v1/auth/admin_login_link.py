@@ -26,6 +26,8 @@ Verify той же ссылки идёт через СУЩЕСТВУЮЩИЙ `/a
 """
 from __future__ import annotations
 
+import hashlib
+
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -93,29 +95,46 @@ async def issue_admin_login_link(
     if exists is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Ученик не найден")
 
+    # tsk-1651: сервисный X-API-Key (ContentBackbone/TG_LMS) проходит require_role
+    # bypass, но CurrentUser.id=0 — такого users.id не существует, FK ронял
+    # INSERT (500 в прод-логе 23.12). Сервисный ключ — доверенный контур:
+    # выдачу разрешаем, issued_by_user_id=NULL (схема magic_link допускает,
+    # ondelete=SET NULL — «неизвестный/системный выдавший» уже обрабатывается).
+    # Аудит «кто выдал» сохраняем: details.issued_by_service=True.
+    issued_by = current_user.id if not current_user.is_service else None
     link, raw_token = await magic_link_service.create_magic_link_for_user(
         db,
         user_id=student_id,
-        issued_by_user_id=current_user.id,
+        issued_by_user_id=issued_by,
     )
 
     ip = request.client.host if request.client else None
+    details = {
+        "issued_by_user_id": issued_by,
+        "ttl_hours": magic_link_service.ADMIN_ISSUED_TTL_HOURS,
+    }
+    if current_user.is_service:
+        details["issued_by_service"] = True
+        # tsk-1651 (ревью P2): в VALID_API_KEYS несколько ключей — фиксируем
+        # несекретный отпечаток, чтобы при утечке отличить, какой сервис выдал.
+        svc_key = request.headers.get("x-api-key", "")
+        if svc_key:
+            details["service_key_fp"] = hashlib.sha256(
+                svc_key.encode()
+            ).hexdigest()[:12]
     await log_event(
         db,
         audit_service.AUTH_ADMIN_LOGIN_LINK_ISSUED,
         user_id=student_id,
         ip=ip,
-        details={
-            "issued_by_user_id": current_user.id,
-            "ttl_hours": magic_link_service.ADMIN_ISSUED_TTL_HOURS,
-        },
+        details=details,
     )
     await db.commit()
 
     base = Settings().public_base_url.rstrip("/")
     return AdminLoginLinkIssuedRead(
         student_id=student_id,
-        issued_by_user_id=current_user.id,
+        issued_by_user_id=issued_by,
         url=f"{base}/auth/magic-link/consume?token={raw_token}",
         expires_at=link.expires_at,
     )

@@ -57701,7 +57701,14 @@
             "title": "Student Id"
           },
           "issued_by_user_id": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Issued By User Id"
           },
           "url": {
