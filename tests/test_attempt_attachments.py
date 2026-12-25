@@ -9,13 +9,19 @@ from app.api.deps import get_current_user
 from app.api.main import app
 from app.auth.current_user import CurrentUser
 from app.core.config import Settings
+from tests.test_teacher_lesson_summary_tsk022_410 import _new_user
+from tests.test_tsk741_homework import _enroll, _new_course
 
 
 async def _create_attempt(client, db) -> int:
     settings = Settings()
     api_key = settings.valid_api_keys[0]
-    user_id = (await db.execute(text("SELECT id FROM users LIMIT 1"))).scalar()
-    course_id = (await db.execute(text("SELECT id FROM courses LIMIT 1"))).scalar()
+    # tsk-1576: свежий ученик и курс, а не «первые попавшиеся» из базы-шаблона:
+    # там ученик мог стать выпускником (tsk-673, тариф alumni закрывает курс),
+    # и создание попытки честно падает с course_work_closed.
+    user_id, _ = await _new_user(db, role=None, name="attach")
+    course_id = await _new_course(db, "attach")
+    await _enroll(db, student_id=user_id, course_id=course_id)
     assert user_id is not None
 
     create = await client.post(
