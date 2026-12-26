@@ -82,8 +82,8 @@ async def test_topic_and_student_signals_go_to_different_people(db):
                                 submissions=10, students=1, wrong_rate=0.7)
         await db.commit()
 
-        to_teacher = await sig.list_signals(db, for_student=True)
-        to_methodist = await sig.list_signals(db, for_student=False)
+        to_teacher = await sig.list_signals(db, for_student=True, limit=100000)  # tsk-1661: дефолтные 50 строк съедаются committed-сигналами dev-БД
+        to_methodist = await sig.list_signals(db, for_student=False, limit=100000)
 
         mine_t = [s for s in to_teacher if s["course_id"] == course]
         mine_m = [s for s in to_methodist if s["course_id"] == course]
@@ -202,7 +202,7 @@ async def test_acknowledged_signal_leaves_teacher_active_list(db):
         )
 
         # Тот же вызов, что делает GET /learning-gaps/students.
-        active = await sig.list_signals(db, for_student=True, statuses=("new",))
+        active = await sig.list_signals(db, for_student=True, statuses=("new",), limit=100000)
         assert not any(s["id"] == sid for s in active), (
             "сигнал остался в активном списке преподавателя после «Разберу сам»"
         )
@@ -278,7 +278,7 @@ async def test_escalated_student_signal_reaches_the_methodist(db):
         )
 
         desk = await sig.list_signals(
-            db, for_student=False, statuses=("new", "acknowledged", "escalated"),
+            db, for_student=False, statuses=("new", "acknowledged", "escalated"), limit=100000,
         )
         mine = [r for r in desk if r["id"] == sid]
         assert mine, "переданный сигнал не доехал до методиста"

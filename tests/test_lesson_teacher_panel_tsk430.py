@@ -363,12 +363,17 @@ async def test_add_student_creates_ad_hoc_occurrence(db, client):
     student_id = await _create_user(db, role="student", prefix="tsk430-stud")
     token, _, _ = await create_session(db, user_id=teacher_id)
 
+    # tsk-1661: dev-БД школы имеет узкие committed operating_hours (сб 10–12),
+    # а ad-hoc теперь проверяется против них — закрываем тестовое время окном.
+    scheduled_at = datetime.now(dt_timezone.utc) + timedelta(hours=3)
+    await _set_operating_hours_for_weekday_of(db, scheduled_at.date(), start=time(0, 0), end=time(23, 59))
+
     resp = await client.post(
         "/api/v1/teacher/lesson-occurrences/add-student",
         json={
             "teacher_id": teacher_id,
             "student_id": student_id,
-            "scheduled_at": (datetime.now(dt_timezone.utc) + timedelta(hours=3)).isoformat(),
+            "scheduled_at": scheduled_at.isoformat(),
             "duration_minutes": 45,
         },
         headers={"Authorization": f"Bearer {token}"},
@@ -440,6 +445,7 @@ async def test_add_student_no_conflict_different_students_same_teacher_time(db, 
     token, _, _ = await create_session(db, user_id=teacher_id)
 
     scheduled_at = datetime.now(dt_timezone.utc) + timedelta(hours=5)
+    await _set_operating_hours_for_weekday_of(db, scheduled_at.date(), start=time(0, 0), end=time(23, 59))
     await _create_occurrence_with_participant(
         db, student_id=student_a, teacher_id=teacher_id, scheduled_at=scheduled_at,
         duration_minutes=60,
@@ -466,6 +472,7 @@ async def test_add_student_409_collision_same_student(db, client):
     token, _, _ = await create_session(db, user_id=teacher_id)
 
     scheduled_at = datetime.now(dt_timezone.utc) + timedelta(hours=5)
+    await _set_operating_hours_for_weekday_of(db, scheduled_at.date(), start=time(0, 0), end=time(23, 59))
     await _create_occurrence_with_participant(
         db, student_id=student_id, teacher_id=teacher_id, scheduled_at=scheduled_at,
         duration_minutes=60,

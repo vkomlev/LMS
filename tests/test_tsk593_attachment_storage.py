@@ -101,8 +101,15 @@ def _headers() -> Dict[str, str]:
 
 
 async def _make_attempt(client, db) -> int:
-    user_id = (await db.execute(text("SELECT id FROM users LIMIT 1"))).scalar()
-    course_id = (await db.execute(text("SELECT id FROM courses LIMIT 1"))).scalar()
+    # tsk-1661 (по образу tsk-1576): свежий ученик и курс, а не «первые
+    # попавшиеся» из dev-БД — там первый ученик стал выпускником (tariff
+    # alumni, tsk-673), и создание попытки честно падает с course_work_closed.
+    from tests.test_teacher_lesson_summary_tsk022_410 import _new_user
+    from tests.test_tsk741_homework import _enroll, _new_course
+
+    user_id, _ = await _new_user(db, role=None, name="tsk593")
+    course_id = await _new_course(db, "tsk593")
+    await _enroll(db, student_id=user_id, course_id=course_id)
     resp = await client.post(
         "/api/v1/attempts",
         json={

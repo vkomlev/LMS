@@ -142,11 +142,11 @@ async def test_grace_two_transparent_hosts_uses_first_host_only(db, monkeypatch)
     """Якорь на материал ВТОРОГО хозяина правило не ставит в голову второго урока.
 
     Банк прозрачен для урока 1 (первый по `order_number`) и урока 2. Движок и
-    валидация берут только первого хозяина: в уроке 2 банк — обычный раздел,
-    и задание x стоит в нём после решённого y, за ним только нерешённое z —
-    прощать нечего. Якорь x на материал урока 2 (страж такой пропускает)
-    раньше переносил x в голову урока 2, и правило прощало его.
-    Контроль: якорь на материал ПЕРВОГО хозяина, корень — урок 1, работает.
+    валидация берут только первого хозяина: в уроке 2 банк — обычный раздел.
+    tsk-1645: к моменту появления x банк состоял из одного решённого y —
+    узел завершён, и узловое правило прощает x для ЛЮБОГО корня, якорь ни на
+    что не влияет. Контроль: якорь на материал ПЕРВОГО хозяина, корень —
+    урок 1, x прощён и встаёт в голову урока.
     """
     monkeypatch.setenv("NODE_SEQUENCE_ENABLED", "true")
     first = await _course(db, "два хозяина урок 1")
@@ -162,17 +162,19 @@ async def test_grace_two_transparent_hosts_uses_first_host_only(db, monkeypatch)
     student = await _student(db, first, second)
     await _result(db, student, y, second, second, at=LONG_AGO + timedelta(days=3))
     x = await _task(db, bank, 2, host_position=200, created_at=INSERTED)
-    await _task(db, bank, 3, host_position=300)
+    # третье задание банка появилось ПОСЛЕ x и нерешено: на момент вставки x
+    # банк состоял из одного решённого y, то есть узел закрыт (tsk-1645).
+    await _task(db, bank, 3, host_position=300, created_at=INSERTED + timedelta(days=1))
     await db.commit()
 
     async def graced(root: int) -> set[int]:
         _reset_caches(db)
         return set((await compute_graced_items(db, student, root)).tasks)
 
-    assert x not in await graced(second)
+    assert x in await graced(second)
     await _anchor(db, x, s1)
     await db.commit()
-    assert x not in await graced(second)
+    assert x in await graced(second)
 
     await _result(db, student, y, first, first, at=LONG_AGO + timedelta(days=3))
     await _anchor(db, x, f1)

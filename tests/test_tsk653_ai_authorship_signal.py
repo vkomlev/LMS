@@ -25,6 +25,12 @@ from sqlalchemy import text
 from app.models.users import Users
 from app.services import learning_gap_signals_service as sig
 from app.services.auth import identity_link_service
+from tests.test_tsk741_homework import _freeze_effort  # noqa: E402,F401
+
+
+@pytest.fixture
+def fixed_effort(monkeypatch):
+    return _freeze_effort(monkeypatch)
 
 
 async def _user(db, prefix: str) -> int:
@@ -284,7 +290,7 @@ async def test_two_reasons_coexist_for_the_same_pair(db):
 
 
 @pytest.mark.asyncio
-async def test_authorship_signal_is_not_sorted_to_the_bottom(db):
+async def test_authorship_signal_is_not_sorted_to_the_bottom(db, fixed_effort):
     """Сигнал о признаке не уезжает вниз списка из-за нулевой доли ошибок.
 
     Живой проход показал ровно это: карточка выехала методисту последней строкой
@@ -303,7 +309,9 @@ async def test_authorship_signal_is_not_sorted_to_the_bottom(db):
         )
         await db.commit()
 
-        rows = [s for s in await sig.list_signals(db, for_student=True)
+        # tsk-1661: limit по умолчанию (50) съедается committed-сигналами
+        # dev-БД — свои сигналы не попадают в первую страницу.
+        rows = [s for s in await sig.list_signals(db, for_student=True, limit=100000)
                 if s["course_id"] in (root_weak, root_strong)]
         assert [r["course_id"] for r in rows] == [root_strong, root_weak]
         # Числа повода доехали — без них карточке нечего показать вместо доли.

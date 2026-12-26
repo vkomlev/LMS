@@ -16,6 +16,7 @@ import random
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.models.lesson_occurrence import LessonOccurrence
@@ -30,6 +31,25 @@ from app.services.retention_achievements_cron_service import (
 
 UTC = timezone.utc
 _TAG = "tsk032"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _seed_retention_badge(db):
+    """Вернуть каталожную веху «Неделя между занятиями» на время теста.
+
+    Тесты tsk-032 ищут веху по имени, зафиксированному в задаче; школа потом
+    переименовала каталог в админке (в dev-БД — «Неделя без перерыва»), и по
+    имени бейдж больше не находится. Строка своя, в транзакции теста —
+    наружу не попадает (откатится с ней).
+    """
+    await db.execute(
+        text(
+            "INSERT INTO achievements (name, description, condition, reward_points, is_recurring) "
+            "VALUES ('Неделя между занятиями', 'tsk-032 тестовая веха', "
+            "        CAST(:cond AS jsonb), 0, false)"
+        ),
+        {"cond": json.dumps({"type": "weekly_streak", "weeks": 1})},
+    )
 
 # Опорный понедельник для чистых тестов логики (реальная дата не важна —
 # важно, что это понедельник, и от него отсчитываются недели).

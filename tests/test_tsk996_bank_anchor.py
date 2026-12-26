@@ -286,10 +286,11 @@ async def test_grace_places_bank_task_after_host_material(db, monkeypatch):
     """«Ушёл вперёд» видит задание банка там же, где ученик: за материалом урока.
 
     x — новое задание банка (создано позже), y — старое, давно решённое, z —
-    старое нерешённое (узел банка не закрыт целиком, правило узла молчит). Без
-    якоря x стоит после y в разделе банка, за ним только нерешённое z —
-    прощать нечего. С якорем на m1 x в голове урока, раньше раздела банка: y
-    решено до появления x — x позади ученика.
+    появившееся ПОСЛЕ x и нерешённое. tsk-1645: к моменту появления x банк
+    состоял из одного решённого y, узел завершён — поэтому узловое правило
+    прощает x СРАЗУ, без якоря. Прощение не зависит от якоря и от рубильника
+    последовательности; проверяем связку «якорь + grace»: прощённое с якорем
+    встаёт в голову урока и цепочка его пропускает.
     """
     monkeypatch.setenv("NODE_SEQUENCE_ENABLED", "true")
     lesson = await _course(db, "банк grace урок")
@@ -301,21 +302,23 @@ async def test_grace_places_bank_task_after_host_material(db, monkeypatch):
     student = await _student(db, lesson)
     await _result(db, student, y, lesson, lesson, at=LONG_AGO + timedelta(days=3))
     x = await _task(db, bank, 2, host_position=200, created_at=INSERTED)
-    z = await _task(db, bank, 3, host_position=300)
+    z = await _task(db, bank, 3, host_position=300, created_at=INSERTED + timedelta(days=1))
     await db.commit()
 
     async def graced() -> set[int]:
         _reset_caches(db)
         return set((await compute_graced_items(db, student, lesson)).tasks)
 
-    assert x not in await graced()
+    assert x in await graced()
     await _anchor(db, x, m1)
     await db.commit()
     assert x in await graced()
-    # Прощённое — не долг: цепочка урока его пропускает.
-    _assert_once(await _chain_items(db, student, lesson), [M(m1), M(m2), T(z)])
+    # Прощённое — не долг: цепочка урока его пропускает. z прощено тем же
+    # узловым правилом (появилось после последнего зачёта в банке) — после
+    # m2 цепочка пуста.
+    _assert_once(await _chain_items(db, student, lesson), [M(m1), M(m2)])
     monkeypatch.setenv("NODE_SEQUENCE_ENABLED", "false")
-    assert x not in await graced()
+    assert x in await graced()
 
 
 # ─── Страж и обнуление ──────────────────────────────────────────────────────

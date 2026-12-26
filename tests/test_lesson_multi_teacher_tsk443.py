@@ -32,6 +32,7 @@ from datetime import date, datetime, time, timedelta, timezone as dt_timezone
 from zoneinfo import ZoneInfo
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.models.lesson_slot import LessonSlot
@@ -43,6 +44,17 @@ from app.services.lesson_attendance_cron_service import lesson_attendance_cron_t
 from app.services.lesson_occurrence_generator_service import lesson_occurrence_generator_tick
 from app.services.lesson_occurrence_service import get_occurrence_for_teacher
 from app.utils.exceptions import DomainError
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _no_committed_slots(db):
+    """Выключить слоты dev-БД на время каждого теста (откатится с транзакцией).
+
+    Тесты `list_teachers_for_time` сравнивают точное множество преподавателей
+    из глобальной выборки; живые слоты школы (например, субботние 10–12)
+    попадают в неё и портят сравнение.
+    """
+    await db.execute(text("UPDATE lesson_slot SET is_active = false WHERE is_active"))
 
 
 async def _create_user(db, *, role: str | None = None, prefix: str = "tsk443") -> int:

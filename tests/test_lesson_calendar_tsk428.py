@@ -530,10 +530,20 @@ async def test_deactivate_lesson_slot_soft_delete(db, client):
     assert row[0] is False
 
 
+async def _clear_operating_hours(db) -> None:
+    """Убрать закоммиченные окна dev-БД на время теста (откатится с транзакцией).
+
+    Тесты модуля написаны под пустую таблицу operating_hours; в dev-БД школы
+    окна есть, и их пересечения ломают сценарии «два окна на день».
+    """
+    await db.execute(text("DELETE FROM operating_hours"))
+
+
 @pytest.mark.asyncio
 async def test_post_operating_hours_allows_multiple_windows_same_weekday(db, client):
     """tsk-436/437: несколько окон на один weekday — норма (нужно вырезать
     перерыв внутри дня), не upsert-по-weekday, как было раньше."""
+    await _clear_operating_hours(db)
     admin_id = await _create_user(db, role="admin", prefix="tsk428-admin")
     admin_token, _, _ = await create_session(db, user_id=admin_id)
 
@@ -563,6 +573,7 @@ async def test_post_operating_hours_allows_multiple_windows_same_weekday(db, cli
 
 @pytest.mark.asyncio
 async def test_post_operating_hours_rejects_overlap_same_weekday(db, client):
+    await _clear_operating_hours(db)
     admin_id = await _create_user(db, role="admin", prefix="tsk428-admin2")
     admin_token, _, _ = await create_session(db, user_id=admin_id)
 
@@ -583,6 +594,7 @@ async def test_post_operating_hours_rejects_overlap_same_weekday(db, client):
 
 @pytest.mark.asyncio
 async def test_patch_delete_operating_hours(db, client):
+    await _clear_operating_hours(db)
     admin_id = await _create_user(db, role="admin", prefix="tsk428-admin3")
     admin_token, _, _ = await create_session(db, user_id=admin_id)
 

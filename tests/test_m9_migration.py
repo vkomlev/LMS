@@ -100,18 +100,26 @@ async def _cleanup(db, *, user_id: int, task_id: int, rids: list[int]):
 
 @pytest.mark.asyncio
 async def test_m9_already_applied_no_new_zombies(db):
-    """M9 head уже применён — global zombie count = 0."""
+    """M9 head уже применён — зомби ДО выката M9 в БД нет.
+
+    tsk-1661: глобальный ноль недостижим и не нужен — с tsk-230/372
+    авто-проверенные SA/SA_COM намеренно живут с checked_at IS NULL
+    (опциональная очередь на просмотр, ~сотни тысяч строк на боевых
+    данных). Инвариант M9: записи, появившиеся ДО санации, санируются —
+    их и проверяем.
+    """
     cnt = (
         await db.execute(
             text(
                 "SELECT count(*) FROM task_results "
-                "WHERE is_correct IS NOT NULL AND checked_at IS NULL"
+                "WHERE is_correct IS NOT NULL AND checked_at IS NULL "
+                "AND received_at < '2026-04-30 02:00:00+00'"
             )
         )
     ).scalar()
     assert cnt == 0, (
-        f"После M9 миграции в БД не должно быть зомби; найдено {cnt}. "
-        "Возможна регрессия: producer-side flow создаёт zombies снова."
+        f"После M9 миграции среди записей до её выката не должно быть зомби; "
+        f"найдено {cnt}. Возможна регрессия: producer-side flow создаёт zombies снова."
     )
 
 

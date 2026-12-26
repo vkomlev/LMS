@@ -39,6 +39,49 @@ from app.services.auth.session_service import create_session
 UTC = timezone.utc
 _TAG = "tsk741hw"
 
+
+def _freeze_effort(monkeypatch):
+    """Фиксированная таблица весов вместо телеметрии dev-БД (tsk-1661).
+
+    Медианы усилий из реальной телеметрии дрейфуют со временем и переворачивают
+    сценарии объёма ДЗ (нормы в минутах, нагон, потолки). Тесты, где решение
+    зависит от измеренного веса, берут фиксированную таблицу: 5 минут на
+    элемент, 3 минуты на элемент теории — стабильно и близко к медиане школы.
+    """
+    from app.services.task_effort_service import EffortTable
+
+    table = EffortTable(
+        by_cell={},
+        by_type={},
+        overall=300.0,
+        window_days=90,
+        samples=1000,
+        material_seconds=180.0,
+        material_samples=500,
+    )
+
+    async def _fake_load_effort_table(db, days: int = 90):
+        return table
+
+    monkeypatch.setattr(
+        homework_volume_service, "load_effort_table", _fake_load_effort_table
+    )
+    # Тот же импорт живёт и в неймспейсе task_effort_service: тесты, которые
+    # дёргают load_effort_table напрямую для scope/вердикта, должны получить
+    # ту же фиксированную таблицу — иначе половина расчёта на дрейфующих
+    # медианах, половина на фиксе, и сценарий разваливается молча.
+    from app.services import task_effort_service
+
+    monkeypatch.setattr(
+        task_effort_service, "load_effort_table", _fake_load_effort_table
+    )
+    return table
+
+
+@pytest.fixture
+def fixed_effort(monkeypatch):
+    return _freeze_effort(monkeypatch)
+
 #: «Сегодня» для тестов нормы и темпа — константа, а не `datetime.now()`.
 #:
 #: НОРМА КЛАССА зависит от календаря по делу: с марта и до экзамена
@@ -806,7 +849,7 @@ async def test_program_running_out_is_visible_in_advance(db):
 
 
 @pytest.mark.asyncio
-async def test_full_program_does_not_ask_for_more(db):
+async def test_full_program_does_not_ask_for_more(db, fixed_effort):
     """Пока программы вдоволь, о новых курсах не напоминаем."""
     student_id, _ = await _new_user(db)
     course_id = await _new_course(db, "plenty")
@@ -1018,7 +1061,7 @@ async def _student_with_pace(db, *, tasks: int = 80, done_per_week: int = 8):
 
 
 @pytest.mark.asyncio
-async def test_missed_lesson_increases_the_volume(db):
+async def test_missed_lesson_increases_the_volume(db, fixed_effort):
     """Не пришёл — материал занятия придётся пройти самому, объём растёт.
 
     Требование оператора 02.09.
@@ -1084,7 +1127,7 @@ async def test_break_is_not_a_miss(db):
 
 
 @pytest.mark.asyncio
-async def test_catch_up_has_a_ceiling(db):
+async def test_catch_up_has_a_ceiling(db, fixed_effort):
     """Нагон упирается в полтора объёма, сколько бы ни пропустил.
 
     Пропустивший занятия — чаще всего и есть отстающий, и удвоенная выдача для
@@ -1245,7 +1288,7 @@ async def test_work_during_someone_elses_hour_pays_off_a_miss(db):
 
 
 @pytest.mark.asyncio
-async def test_two_submissions_do_not_make_an_hour(db):
+async def test_two_submissions_do_not_make_an_hour(db, fixed_effort):
     """Две случайные сдачи в окне чужого часа — ещё не «был на занятии»."""
     student_id, course_id = await _student_with_pace(db)
     other_id, _ = await _new_user(db, name="other")
@@ -2314,7 +2357,7 @@ async def test_tenth_grade_has_a_year_more_and_a_softer_norm(db, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_unreachable_norm_is_shown_honestly(db, monkeypatch):
+async def test_unreachable_norm_is_shown_honestly(db, monkeypatch, fixed_effort):
     """Норма может быть больше потолка выдачи — и показывается как есть.
 
     Решение оператора 04.09: преподаватель видит «нужно 41, делает 9, задаём

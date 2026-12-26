@@ -10,10 +10,14 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.services import methodist_students_dashboard_service as svc
-from tests.test_methodist_students_dashboard_tsk1516 import _period_dates
+from tests.test_methodist_students_dashboard_tsk1516 import (
+    _period_dates,
+    backfill_readiness_cache,
+)
 from tests.test_teacher_lesson_summary_tsk022_410 import (
     _insert_task_result,
     _new_course,
@@ -22,6 +26,16 @@ from tests.test_teacher_lesson_summary_tsk022_410 import (
 )
 
 UTC = timezone.utc
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _backfill_readiness(db):
+    """Закрыть кэшем вердиктов программных учеников dev-БД (tsk-1661).
+
+    Без строки кэша сервис отдаёт program с kind=None, а схема ответа требует
+    Literal — ответ не собирается. См. backfill_readiness_cache.
+    """
+    await backfill_readiness_cache(db)
 
 
 async def _ensure_plan(db, *, plan_id: int, code: str) -> None:
@@ -128,8 +142,11 @@ async def test_expired_subscription_not_excluded(db):
     """Подписка завершилась (ends_on NOT NULL) — ученик виден при галочке."""
     await _ensure_plan(db, plan_id=9, code="graduate")
     grad_id = await _active_student_with_solved_task(db, tag="a1535exp")
+    # tsk-1661: была литеральная дата 2026-11-01 — со временем она ушла
+    # раньше starts_on (CURRENT_DATE - 30), и CHECK period_order стал ронять
+    # INSERT. «Завершившаяся» = вчера: порядок периода валиден, подписка просрочена.
     await _insert_subscription(
-        db, student_id=grad_id, plan_id=9, ends_on=date(2026, 11, 1),
+        db, student_id=grad_id, plan_id=9, ends_on=date.today() - timedelta(days=1),
     )
 
     from_d, to_d = _period_dates(datetime.now(UTC))

@@ -20,6 +20,7 @@ import pytest
 from sqlalchemy import text
 
 from app.services import program_scope_service as scope_service
+from tests.test_tsk741_homework import fixed_effort  # noqa: E402,F401
 
 UTC = timezone.utc
 _TAG = "tsk798"
@@ -289,7 +290,7 @@ async def test_threshold_never_shrinks_between_recalculations(db):
 
 
 @pytest.mark.asyncio
-async def test_norm_counts_the_trimmed_program_not_the_full_one(db, monkeypatch):
+async def test_norm_counts_the_trimmed_program_not_the_full_one(db, monkeypatch, fixed_effort):
     """Норматив считается от подрезанной программы, а не от полного банка.
 
     Замечание оператора 09.09. Объём под срок и темп режет этот сервис

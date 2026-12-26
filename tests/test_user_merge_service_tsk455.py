@@ -39,10 +39,23 @@ async def _create_registered(db, full_name: str, *, email: str | None = None) ->
     return u.id
 
 
+def _unique_pair_names() -> tuple[str, str]:
+    """Уникальная пара имён с рассинхроном е/ё (tsk-1661).
+
+    Раньше тест жил на реальном имени «Илья Рвачёв» — в dev-БД есть
+    настоящий однофамилец, плавающий тест-аккаунт получал второго кандидата,
+    и глобальная уникальность пары (`select_auto_merge_pairs`) отклоняла
+    слияние. Случайный токен делает пару единственной в обе стороны.
+    """
+    token = random.randint(10**6, 10**8)
+    return f"Дубль Тестов{token}", f"Дубль Тестёв{token}"
+
+
 @pytest.mark.asyncio
 async def test_merges_floating_into_new_registered_account(db):
-    floating_id = await _create_floating(db, "Илья Рвачев")
-    registered_id = await _create_registered(db, "Илья Рвачёв")
+    floating_name, registered_name = _unique_pair_names()
+    floating_id = await _create_floating(db, floating_name)
+    registered_id = await _create_registered(db, registered_name)
 
     merged_source_id = await check_and_merge_duplicate_on_registration(
         db, new_user_id=registered_id,
@@ -108,11 +121,12 @@ async def test_merges_within_same_uncommitted_registration_transaction(db):
     как в роутере. Проверяет и autoflush-видимость нового юзера для
     find_duplicate_candidates, и что db.begin_nested() внутри merge_users
     не мешает финальному внешнему commit."""
-    floating_id = await _create_floating(db, "Илья Рвачев")
+    floating_name, registered_name = _unique_pair_names()
+    floating_id = await _create_floating(db, floating_name)
 
     tg_id = random.SystemRandom().randint(10**12, 10**14)
     user, created = await get_or_create_user_by_tg(
-        db, tg_id, full_name="Илья Рвачёв", ip=None, user_agent=None,
+        db, tg_id, full_name=registered_name, ip=None, user_agent=None,
     )
     assert created is True
 

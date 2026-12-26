@@ -249,6 +249,19 @@ async def test_task_without_type_does_not_become_the_overall_median(db):
     typed = await _task(db, course, difficulty_id=_EASY, task_type=ttype)
     untyped = await _task(db, course, difficulty_id=_EASY, task_type=None)
     student = await _student(db, "eff-e")
+    # tsk-1661: обобщённая медиана считается по всей телеметрии окна; чужие
+    # «открыл → сдал» пары dev-БД перетягивают медиану на себя (школа живёт
+    # в тех же 90 днях). Убираем чужие открытия за окно — без них их сдачи
+    # не собираются в пары, и в таблице остаются только свои наблюдения
+    # (откатится с транзакцией теста).
+    await db.execute(
+        text(
+            "DELETE FROM learning_events "
+            "WHERE event_type = 'task_opened' "
+            "AND created_at >= now() - make_interval(days => 95)"
+        )
+    )
+    await db.commit()
     try:
         # Быстрых наблюдений вдвое больше, чем медленных без формата: медиана
         # обязана остаться у них. При путанице уровней общей медианой стало бы
