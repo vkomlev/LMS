@@ -75,17 +75,23 @@ async def test_patch_me_triggers_duplicate_merge_when_name_now_matches_floating(
     (magic-link создаёт юзера с дефолтным именем), а позже через PATCH /me —
     дедуп-хук tsk-455 срабатывает только на регистрации и пропускал такой
     случай (живой инцидент). Проверяем, что PATCH тоже запускает слияние."""
-    floating = Users(email=None, password_hash=None, full_name="Илья Четверенко", tg_id=None)
+    # tsk-1661: было реальное имя «Илья Четверенко» — в dev-БД есть
+    # настоящий однофамилец, плавающий аккаунт получал второго кандидата и
+    # глобальная уникальность пары ломала слияние. Случайный токен делает
+    # пару единственной в обе стороны.
+    token = "".join(random.choices("абвгдежзиклмнопрстуфхцчшщэюя", k=8))
+    floating = Users(email=None, password_hash=None,
+                     full_name=f"Дубль Профиля{token}", tg_id=None)
     db.add(floating)
     await db.commit()
     floating_id = floating.id
 
-    user_id, token = await _setup_user_with_session(db)
+    user_id, token_auth = await _setup_user_with_session(db)
     try:
         resp = await client.patch(
             "/api/v1/me",
-            json={"full_name": "Четверенко Илья Никитич"},
-            headers={"Authorization": f"Bearer {token}"},
+            json={"full_name": f"Профиля{token} Дубль Тестович"},
+            headers={"Authorization": f"Bearer {token_auth}"},
         )
         assert resp.status_code == 200, resp.text
 
