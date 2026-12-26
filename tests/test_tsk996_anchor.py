@@ -574,7 +574,14 @@ async def test_sampling_empties_anchor_group(db, monkeypatch):
 
 
 async def _shape_grace(db) -> dict[str, Any]:
-    """Тема: m1 → t_old, t_new(вставлено позже); m2 → t_b. Ученик давно закрыл m2."""
+    """Тема: m1 → t_old, t_new(вставлено позже); m2 → t_b.
+
+    Тема закрыта целиком ДО появления t_new — критерий tsk-1645: «ушёл
+    вперёд» прощает вставку только в узле, завершённом к моменту вставки.
+    t_new стоит ДО m2 только благодаря якорю: m2 закрыт задолго до появления
+    t_new — значит t_new позади ученика и долгом не считается. Без якорей
+    (рубильник off) t_new стоит после m2 и в конце темы — прощать нечего.
+    """
     root = await _course(db, "якоря grace")
     topic = await _course(db, "якоря grace тема")
     await _link(db, root, topic, 1)
@@ -583,7 +590,10 @@ async def _shape_grace(db) -> dict[str, Any]:
     t_old = await _task(db, topic, 1)
     t_b = await _task(db, topic, 2)
     student = await _student(db, root)
+    await _complete_material(db, student, m1, at=LONG_AGO + timedelta(days=1))
+    await _result(db, student, t_old, topic, root, at=LONG_AGO + timedelta(days=2))
     await _complete_material(db, student, m2, at=LONG_AGO + timedelta(days=3))
+    await _result(db, student, t_b, topic, root, at=LONG_AGO + timedelta(days=4))
     t_new = await _task(db, topic, 3, created_at=INSERTED)
     await _anchor(db, t_old, m1)
     await _anchor(db, t_new, m1)
@@ -598,8 +608,13 @@ async def test_grace_follows_mixed_order(db, monkeypatch, read_overrides):
     """«Ушёл вперёд» (tsk-1261) считается по смешанному порядку.
 
     t_new стоит ДО m2 только благодаря якорю: m2 закрыт задолго до появления
-    t_new — значит t_new позади ученика и долгом не считается. Без якорей
-    (рубильник off) t_new стоит после m2 — прощать нечего.
+    t_new — значит t_new позади ученика и долгом не считается.
+
+    tsk-1645: критерий «ушёл вперёд» сужен до узлов, завершённых к моменту
+    вставки, — здесь тема закрыта целиком до появления t_new, поэтому t_new
+    прощает узловое правило и прощение НЕ зависит от рубильника
+    последовательности: и с якорной обводкой, и с прежней t_new прощён.
+    Проверяем связку «якорь + grace»: прощённое с якорем не ломает цепочку.
     """
     monkeypatch.setenv(
         "REQUIREMENT_OVERRIDE_READ_ENABLED", "true" if read_overrides else "false"
@@ -618,14 +633,15 @@ async def test_grace_follows_mixed_order(db, monkeypatch, read_overrides):
 
     monkeypatch.setenv("NODE_SEQUENCE_ENABLED", "true")
     assert s["t_new"] in await graced_tasks()
-    # Прощённое — не долг: цепочка его пропускает, остальное — по порядку якорей.
+    # Прощённое — не долг: тема закрыта целиком, цепочка пуста.
     _assert_once(
         await _chain_items(db, s["student"], s["root"]),
-        [M(s["m1"]), T(s["t_old"]), T(s["t_b"])],
+        [],
     )
 
+    # tsk-1645: прощение идёт из узлового правила и при прежней обводке тоже.
     monkeypatch.setenv("NODE_SEQUENCE_ENABLED", "false")
-    assert s["t_new"] not in await graced_tasks()
+    assert s["t_new"] in await graced_tasks()
 
 
 @pytest.mark.asyncio
