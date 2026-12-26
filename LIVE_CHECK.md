@@ -93,3 +93,49 @@ issue-login-link NULL issued_by для сервисного ключа), tsk-158
   только к ученику 4501 → 200, students=[4501] (только свой). Тестовый
   пользователь и связь удалены (по 1 строке из user_session, user_roles,
   student_teacher_links, identity_link, users).
+
+# LIVE_CHECK — 2026-12-25 (выкат tsk-1576, стабилизация тестов + tsk-1565 прицепом)
+
+Дата: 2026-12-25
+Чип: deploy-gigiena-25-12
+
+что смотрел: LMS прод (ssh lms-spw-vds) → деплой 1e84368 → systemctl restart lms →
+curl http://127.0.0.1:8000/health → {"status":"ok"}; journalctl -u lms -p err за
+окно выката — пусто; tail /var/log/lms/app.log — error/exception/traceback не найдены.
+Изменения выката — ТОЛЬКО тесты (tests/run_redis.py, test_attempt_attachments,
+test_methodist_students_dashboard_tsk1536) + чужой коммит tsk-1565 (авторазбор
+чеков, его тесты test_analyze_weekly_checks.py прошли в полном прогоне «после»).
+Рестарт в день без занятий (разрешение оператора), учеников в моменте не трогает.
+
+## Тесты до/после (полный прогон, одинаковое окружение)
+- До (main a4e165e): 112 failed / 5272 passed / 15 skipped.
+- После (1e84368): 97 failed / 5303 passed / 15 skipped; новых падений 0.
+- Исчезли 15 тестов: 12 целевых tsk-1576 (3 cron tsk-1536, 2 Y-5 guest, 7
+  attempt attachments) + 3 смежных redis-зависимых (test_guest_inactive_task_tsk702,
+  test_session_refresh_http_race_tsk235, test_tsk929_website_lead rate-limit).
+- Остаток 97 — пре-существующий drift вне скоупа чипа (schedule booking,
+  attention summary, reminders, grace и др.), отдельной задачей.
+
+## ЖИВАЯ ПРОВЕРКА
+что смотрел: прод LMS → /health после рестарта → 200 ok; логи чистые.
+
+# LIVE_CHECK — 2026-12-26 (выкат tsk-1665, фильтр ЕГЭ-контента для 8–9 классов)
+
+Мерж в main: 44d5173 (фильтр) + e5dac3c (merge). Review-gate: PASS
+(.release-gate.stamp, codex_review techlead: 5 находок — 3 ложные, 2 исправлены,
+feedback записан). Регрессия: 137 passed, 5 предсуществующих дата-зависимых
+падений (воспроизводятся на чистом origin/main).
+
+## ЖИВАЯ ПРОВЕРКА
+что смотрел: прод lms-spw-vds → deploy.sh (под app) → restart → /health HTTP 200
+("status":"ok", готов со 2-й попытки); journalctl -u lms -p err за окно — пусто;
+grep ERROR/Traceback по app.log — 0 (весь лог, не только хвост).
+Пост-выкатная проверка фильтра на прод-БД (read-only, эмуляция правила кода
+для ученика 4594 Евстигнеева, 8 кл, ЕГЭ-программа): из непройденного пула
+программы разрешено 543 задания / 23 курса (№1/№4/№7 без Python/Excel-признаков),
+скрыто 1331 / 59 курсов (Python-курсы 88, Excel-номера, прочие номера ЕГЭ).
+До выката (снимок 26.12, до деплоя): выдача ДЗ за 14 дней содержала 32
+Python-задания («Рекурсия», «Множества set») — после выката в выдачу и next-item
+они не попадут. Автовыдача ДЗ сработает на следующем занятии ученика;
+кабинет через API с логином ученика не проверялся (нет сессии) — покрыто
+unit-тестами движка (effective rows = [] по запрещённому курсу) + SQL-эмулцией.
