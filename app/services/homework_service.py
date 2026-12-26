@@ -49,6 +49,7 @@ from app.services import (
     attendance_service,
     course_activity_service,
     homework_volume_service,
+    junior_ege_content_service,
     program_scope_service,
 )
 # tsk-867: вес элемента — состав набирается до бюджета времени, а не до штук.
@@ -338,6 +339,13 @@ async def _next_items(
             if item["item_type"] == "task" and item_id in graced.tasks:
                 continue
             if item["item_type"] == "material" and item_id in graced.materials:
+                continue
+            if (
+                item["item_type"] == "task"
+                and item_id in await junior_ege_content_service.hidden_task_ids(
+                    db, student_id=student_id, course_id=int(item["course_id"])
+                )
+            ):
                 continue
             if (
                 item["item_type"] == "task"
