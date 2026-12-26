@@ -12,11 +12,13 @@ import pytest
 
 from app.services import schedule_preference_service
 from tests.test_lesson_calendar_tsk428 import _create_user, _create_slot_with_students
+from tests.test_preference_only_open_hours_tsk746 import _deactivate_committed_slots
 
 
 @pytest.mark.asyncio
 async def test_full_group_hour_reported_separately_from_empty_hour(db):
     """Набранная группа (>8) — в `full_hours`, час без единой группы — ни там, ни там."""
+    await _deactivate_committed_slots(db)
     teacher = await _create_user(db, role="teacher", prefix="tsk786-t1")
     student = await _create_user(db, role="student", prefix="tsk786-s1")
     crowd = [await _create_user(db, role="student", prefix="tsk786-c1") for _ in range(9)]
@@ -38,6 +40,7 @@ async def test_full_group_hour_reported_separately_from_empty_hour(db):
 @pytest.mark.asyncio
 async def test_full_hour_still_rejected_on_save(db, client):
     """Набранный час по-прежнему нельзя назвать пожеланием — правило не менялось."""
+    await _deactivate_committed_slots(db)
     from app.services.auth.session_service import create_session
 
     teacher = await _create_user(db, role="teacher", prefix="tsk786-t2")
@@ -80,6 +83,7 @@ async def test_own_full_group_hour_is_open_not_full(db):
 @pytest.mark.asyncio
 async def test_full_hours_empty_before_schedule_built(db):
     """Пока слотов нет вовсе, `full_hours` пуст у всех дней — сетка открыта целиком."""
+    await _deactivate_committed_slots(db)
     student = await _create_user(db, role="student", prefix="tsk786-early")
 
     data = await schedule_preference_service.get_preference(db, student)

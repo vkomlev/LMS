@@ -29,6 +29,17 @@ from app.services.schedule_preference_service import SchedulePreferenceError
 # ============================== Helpers ==============================
 
 
+
+@pytest.fixture(autouse=True)
+async def _no_committed_slots(db):
+    """Выключить слоты dev-БД на время каждого теста (откатится с транзакцией).
+
+    Тесты написаны под «расписания ещё нет»; живые committed lesson_slot школы
+    незаметно включают режим «расписание составлено» (tsk-746) и ломают сценарии.
+    """
+    from sqlalchemy import text
+    await db.execute(text("UPDATE lesson_slot SET is_active = false WHERE is_active"))
+
 async def _create_user(db, *, role: str | None = None, prefix: str = "tsk674") -> int:
     email = f"{prefix}-{random.randint(10**8, 10**10)}@example.com"
     u = Users(email=email, password_hash=None, full_name=f"{prefix}-user", tg_id=None)
@@ -255,6 +266,18 @@ async def test_test_plan_sees_survey_but_is_not_counted(db, client):
     """
     methodist_id = await _create_user(db, role="methodist", prefix="tsk712-meth")
     token, _, _ = await create_session(db, user_id=methodist_id)
+
+    # tsk-1661: сводка считает спрос по всей таблице пожеланий; committed-анкеты
+    # реальных учеников dev-БД портят точные числа теста. Чистим на время теста
+    # (откатится с транзакцией).
+    from sqlalchemy import text as _text
+    for t in (
+        "student_schedule_preference_hour",
+        "student_schedule_preference_revision",
+        "student_schedule_preference_ack",
+        "student_schedule_preference",
+    ):
+        await db.execute(_text(f"DELETE FROM {t}"))
 
     test_id = await _create_user(db, role="student", prefix="tsk712-test")
     await _assign_plan(db, test_id, "test")

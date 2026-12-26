@@ -10,16 +10,30 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.services import methodist_students_dashboard_service as svc
-from tests.test_methodist_students_dashboard_tsk1516 import _period_dates
+from tests.test_methodist_students_dashboard_tsk1516 import (
+    _period_dates,
+    backfill_readiness_cache,
+)
 from tests.test_methodist_students_dashboard_tsk1535 import (
     _active_student_with_solved_task,
 )
 from tests.test_teacher_lesson_summary_tsk022_410 import _new_user
 
 UTC = timezone.utc
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _backfill_readiness(db):
+    """Закрыть кэшем вердиктов программных учеников dev-БД (tsk-1661).
+
+    Без строки кэша сервис отдаёт program с kind=None, а схема ответа требует
+    Literal — ответ не собирается. См. backfill_readiness_cache.
+    """
+    await backfill_readiness_cache(db)
 
 
 async def _link(db, *, student_id: int, teacher_id: int) -> None:

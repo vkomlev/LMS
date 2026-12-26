@@ -11,6 +11,7 @@
 from datetime import time
 
 import pytest
+from sqlalchemy import text
 
 from app.schemas.schedule_preference import SchedulePreferenceHour, SchedulePreferenceWrite
 from app.services import schedule_preference_service
@@ -18,9 +19,19 @@ from app.services.auth.session_service import create_session
 from tests.test_lesson_calendar_tsk428 import _create_user, _create_slot_with_students
 
 
+async def _deactivate_committed_slots(db) -> None:
+    """Выключить слоты dev-БД на время теста (откатится с транзакцией).
+
+    Тесты модуля написаны под «расписания ещё нет»: в dev-БД школы есть живые
+    committed lesson_slot, и они незаметно включают режим «расписание составлено».
+    """
+    await db.execute(text("UPDATE lesson_slot SET is_active = false WHERE is_active"))
+
+
 @pytest.mark.asyncio
 async def test_all_grid_is_open_while_no_slots_exist(db):
     """Расписания ещё нет — опрос работает по всей сетке, как в фазе 1."""
+    await _deactivate_committed_slots(db)
     student = await _create_user(db, role="student", prefix="tsk746-early")
 
     data = await schedule_preference_service.get_preference(db, student)
@@ -32,6 +43,7 @@ async def test_all_grid_is_open_while_no_slots_exist(db):
 @pytest.mark.asyncio
 async def test_hour_without_slot_is_rejected(db, client):
     """Час без группы не принимается — с текстом, объясняющим что делать."""
+    await _deactivate_committed_slots(db)
     admin = await _create_user(db, role="admin", prefix="tsk746-adm")
     token, _, _ = await create_session(db, user_id=admin)
     teacher = await _create_user(db, role="teacher", prefix="tsk746-t")
@@ -67,6 +79,7 @@ async def test_hour_without_slot_is_rejected(db, client):
 @pytest.mark.asyncio
 async def test_grid_marks_hours_with_groups(db):
     """Экран получает, какие часы открыты, — чтобы не рисовать их кнопками."""
+    await _deactivate_committed_slots(db)
     teacher = await _create_user(db, role="teacher", prefix="tsk746-t2")
     student = await _create_user(db, role="student", prefix="tsk746-s2")
     await _create_slot_with_students(

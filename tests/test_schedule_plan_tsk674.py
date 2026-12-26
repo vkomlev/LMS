@@ -33,6 +33,17 @@ from app.services.auth.session_service import create_session
 from app.services.schedule_plan_service import StudentPlanInput
 
 
+
+@pytest.fixture(autouse=True)
+async def _no_committed_slots(db):
+    """Выключить слоты dev-БД на время каждого теста (откатится с транзакцией).
+
+    Тесты написаны под «расписания ещё нет»; живые committed lesson_slot школы
+    незаметно включают режим «расписание составлено» (tsk-746) и ломают сценарии.
+    """
+    from sqlalchemy import text
+    await db.execute(text("UPDATE lesson_slot SET is_active = false WHERE is_active"))
+
 def _student(sid: int, lessons: int, preferred, possible=()) -> StudentPlanInput:
     return StudentPlanInput(
         student_id=sid,

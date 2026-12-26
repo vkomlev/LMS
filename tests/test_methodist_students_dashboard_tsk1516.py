@@ -12,6 +12,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.services import methodist_students_dashboard_service as svc
@@ -34,6 +35,49 @@ def _period_dates(now: datetime) -> tuple[str, str]:
     to_d = now.astimezone(MSK).date()
     from_d = to_d - timedelta(days=_PERIOD_DAYS - 1)
     return from_d.isoformat(), to_d.isoformat()
+
+
+async def backfill_readiness_cache(db) -> None:
+    """Строки кэша вердиктов для всех записанных на программы учеников.
+
+    tsk-1661: дашборд отдаёт блок program только из кэша; у записанного на
+    программу ученика без строки кэша сервис возвращает kind=None, а схема
+    ответа требует Literal — ответ не собирается. В прогоне против dev-БД
+    кэш пуст (фоновый тик не крутился), поэтому закрываем всех программных
+    учеников «вердикт ещё не посчитан» (on_track NULL), как сделал бы тик.
+    """
+    from app.services import homework_volume_service
+
+    oge_ids, ege_ids = homework_volume_service.program_course_ids()
+    program_ids = [*oge_ids, *ege_ids]
+    if not program_ids:
+        return
+    await db.execute(
+        text(
+            "INSERT INTO methodist_readiness_cache "
+            "(student_id, kind, deadline, on_track, details, computed_at) "
+            "SELECT DISTINCT uc.user_id, "
+            "       CASE WHEN uc.course_id = ANY(:oge) THEN 'oge' ELSE 'ege' END, "
+            "       DATE '2027-03-31', CAST(NULL AS boolean), '{}'::jsonb, now() "
+            "FROM user_courses uc "
+            "WHERE uc.is_active AND uc.course_id = ANY(:pids) "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM methodist_readiness_cache c WHERE c.student_id = uc.user_id) "
+            "ON CONFLICT (student_id) DO NOTHING"
+        ),
+        {"oge": list(oge_ids), "pids": program_ids},
+    )
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _backfill_readiness(db):
+    """Закрыть кэшем вердиктов программных учеников dev-БД (tsk-1661).
+
+    Без строки кэша сервис отдаёт program с kind=None, а схема ответа требует
+    Literal — ответ не собирается. См. backfill_readiness_cache.
+    """
+    await backfill_readiness_cache(db)
+
 
 
 async def _insert_hint_open(db, *, student_id: int, task_id: int, at: datetime) -> None:

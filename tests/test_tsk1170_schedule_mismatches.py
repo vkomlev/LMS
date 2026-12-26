@@ -9,6 +9,7 @@ from __future__ import annotations
 import random
 from datetime import date, time
 
+import pytest
 from sqlalchemy import text
 
 from app.models.users import Users
@@ -16,6 +17,12 @@ from app.schemas.schedule_preference import SchedulePreferenceWrite
 from app.services import schedule_preference_service
 from app.services.auth.session_service import create_session
 
+
+
+@pytest.fixture(autouse=True)
+async def _no_committed_slots(db):
+    """Выключить слоты dev-БД на время каждого теста (откатится с транзакцией)."""
+    await db.execute(text("UPDATE lesson_slot SET is_active = false WHERE is_active"))
 
 async def _user(db, role: str, prefix: str) -> int:
     u = Users(

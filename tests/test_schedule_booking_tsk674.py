@@ -29,6 +29,17 @@ from app.services.auth.session_service import create_session
 from app.utils.exceptions import DomainError
 
 
+
+@pytest.fixture(autouse=True)
+async def _no_committed_slots(db):
+    """Выключить слоты dev-БД на время каждого теста (откатится с транзакцией).
+
+    Тесты написаны под «расписания ещё нет»; живые committed lesson_slot школы
+    незаметно включают режим «расписание составлено» (tsk-746) и ломают сценарии.
+    """
+    from sqlalchemy import text
+    await db.execute(text("UPDATE lesson_slot SET is_active = false WHERE is_active"))
+
 async def _create_user(db, *, role: str | None = None, prefix: str = "tsk674b") -> int:
     email = f"{prefix}-{random.randint(10**8, 10**10)}@example.com"
     user = Users(email=email, password_hash=None, full_name=f"{prefix}-user", tg_id=None)
