@@ -329,6 +329,37 @@ async def test_endpoint_returns_program_block(client, db, monkeypatch):
     row = _row(resp.json(), student_id)
     assert row["program"]["kind"] == "ege"
     assert row["program"]["on_track"] is False
+    # tsk-1666: computed_at должен доходить до фронта заполненным ISO-строкой
+    # (SPW по нему различает «расчёт ещё не прошёл» и «нет данных о темпе»).
+    computed_at = row["program"]["computed_at"]
+    assert computed_at is not None
+    datetime.fromisoformat(computed_at)
+
+
+@pytest.mark.asyncio
+async def test_endpoint_pending_without_cache_row_no_422(client, db, monkeypatch):
+    """tsk-1666: записан на программу, строки в кэше ещё нет (тик крона не
+    дошёл) — 200, блок program с kind/deadline/computed_at = None."""
+    student_id = await _program_student_with_recent_pace(
+        db, monkeypatch, done_recent=1,
+    )
+    _methodist_id, token = await _new_user(db, role="methodist", name="a1666m")
+
+    now = datetime.now(UTC)
+    from_d, to_d = _period_dates(now)
+    resp = await client.get(
+        "/api/v1/methodist/students-dashboard",
+        params={"from": from_d, "to": to_d},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    row = _row(resp.json(), student_id)
+    assert row["program"] is not None
+    assert row["program"]["kind"] is None
+    assert row["program"]["deadline"] is None
+    assert row["program"]["on_track"] is None
+    assert row["program"]["computed_at"] is None
+
 
 def test_pace_numbers_minutes_magnitude():
     """tsk-1592: величина запаса/отставания — из тех же details, что у вердикта."""

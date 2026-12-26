@@ -87,10 +87,19 @@ class ProgramPaceRead(BaseModel):
 
     Тот же расчёт и порог, что в сводке преподавателя на занятии
     (student-verdict.ts): null в `on_track` — данных о темпе пока нет.
+
+    tsk-1666: `kind`/`deadline` Optional и поле `computed_at` — записанный на
+    программу ученик без строки в methodist_readiness_cache (тик крона ещё
+    не дошёл) получает блок с kind=None, deadline=None, computed_at=None:
+    фронт показывает «расчёт ещё не прошёл», а не падает со 422.
     """
 
-    kind: Literal["oge", "ege"]
-    deadline: str
+    kind: Optional[Literal["oge", "ege"]]
+    deadline: Optional[str]
+    # Когда фоновый тик посчитал вердикт (UTC, ISO). None — ещё не считал.
+    # Обязательное nullable-поле (без default): сервис всегда кладёт ключ в
+    # словарь, контракт «ключ есть, значение может быть null» честнее optional.
+    computed_at: Optional[str]
     on_track: Optional[bool] = None
     # tsk-1592: величина запаса/отставания — колонка «К экзамену» показывает
     # НАСКОЛЬКО и сортируется по числу. Плюс в дефиците — отстаёт, минус —
