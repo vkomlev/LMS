@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.services import (
@@ -22,6 +23,19 @@ from tests.test_tsk511_charges_breaks import _setup, PERIOD
 from tests.test_tsk010_payments import _charge_id, _login_as, _recalc, _submit
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _no_committed_debtors(db):
+    """Убрать committed-начисления dev-БД на время каждого теста (откатится с tx).
+
+    Рассылка ищет должников по всей таблице начислений; реальные начисления
+    школы из dev-БД попадают в выборку и портят точные списки отправленных.
+    """
+    await db.execute(text("DELETE FROM student_payment"))
+    await db.execute(text("DELETE FROM charge_adjustment"))
+    await db.execute(text("DELETE FROM student_monthly_charge"))
+    await db.commit()
 
 #: Первый день просрочки: месяц оплачивается до своего конца, поэтому письмо
 #: уходит уже со следующего дня.

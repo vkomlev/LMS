@@ -136,7 +136,7 @@ async def test_pending_review_kind_optional_returns_auto_checked(db, client):
     optional_rid = await _create_tr(db, user_id=stud_id, task_id=optional_task, is_correct=False)
     try:
         resp = await client.get(
-            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional",
+            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&user_id={stud_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text
@@ -162,7 +162,7 @@ async def test_pending_review_kind_all_returns_both(db, client):
     optional_rid = await _create_tr(db, user_id=stud_id, task_id=optional_task, is_correct=True)
     try:
         resp = await client.get(
-            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=all",
+            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=all&user_id={stud_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text
@@ -185,7 +185,7 @@ async def test_pending_review_kind_optional_excludes_not_yet_auto_checked(db, cl
     rid = await _create_tr(db, user_id=stud_id, task_id=task_id, is_correct=None)
     try:
         resp = await client.get(
-            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional",
+            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&user_id={stud_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text
@@ -209,7 +209,7 @@ async def test_pending_review_kind_optional_includes_plain_sa(db, client):
     rid = await _create_tr(db, user_id=stud_id, task_id=task_id, is_correct=True)
     try:
         resp = await client.get(
-            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional",
+            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&user_id={stud_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text
@@ -252,7 +252,7 @@ async def test_pending_item_has_evidence_true_for_comment(db, client):
     )
     try:
         resp = await client.get(
-            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional",
+            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&user_id={stud_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text
@@ -276,7 +276,7 @@ async def test_pending_item_has_evidence_true_for_attachment(db, client):
     )
     try:
         resp = await client.get(
-            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional",
+            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&user_id={stud_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text
@@ -298,7 +298,7 @@ async def test_pending_item_has_evidence_false_plain_answer(db, client):
     )
     try:
         resp = await client.get(
-            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional",
+            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&user_id={stud_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text
@@ -324,7 +324,7 @@ async def test_pending_has_evidence_filter_true(db, client):
     )
     try:
         resp = await client.get(
-            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&has_evidence=true",
+            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&has_evidence=true&user_id={stud_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text
@@ -352,7 +352,7 @@ async def test_pending_has_evidence_filter_false(db, client):
     )
     try:
         resp = await client.get(
-            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&has_evidence=false",
+            f"/api/v1/teacher/reviews/pending?teacher_id={met_id}&review_kind=optional&has_evidence=false&user_id={stud_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, resp.text

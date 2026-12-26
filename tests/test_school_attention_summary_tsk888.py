@@ -12,6 +12,7 @@ import random
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.services import teacher_lesson_summary_service as svc
@@ -26,6 +27,34 @@ from tests.test_teacher_lesson_summary_tsk022_410 import (
 )
 
 UTC = timezone.utc
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _no_committed_occurrences(db):
+    """Убрать committed-занятия dev-БД за последние 60 дней (откатится с tx).
+
+    Тесты считают точные числа по всей школе за окно; реальные занятия школы
+    из dev-БД попадают в окно и портят счётчики.
+    """
+    await db.execute(
+        text(
+            "DELETE FROM lesson_occurrence_participant WHERE occurrence_id IN ("
+            "  SELECT id FROM lesson_occurrence "
+            "  WHERE scheduled_at >= now() - interval '60 days')"
+        )
+    )
+    await db.execute(
+        text(
+            "DELETE FROM lesson_occurrence "
+            "WHERE scheduled_at >= now() - interval '60 days'"
+        )
+    )
+    await db.execute(
+        text(
+            "DELETE FROM lesson_idle_episode "
+            "WHERE detected_at >= now() - interval '60 days'"
+        )
+    )
 
 
 async def _idle_episode(
