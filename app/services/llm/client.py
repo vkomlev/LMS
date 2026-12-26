@@ -517,6 +517,7 @@ async def stream(
     student_id: Optional[int] = None,
     budget: Budget = Budget.INTERACTIVE,
     seed: Optional[int] = None,
+    extra_meta: Optional[dict] = None,
 ) -> AsyncIterator[LLMChunk]:
     """Потоковый вызов.
 
@@ -527,6 +528,11 @@ async def stream(
 
     `model=None` — цепочка `LLM_TUTOR_MODELS`. Переход к следующей модели возможен
     только пока не отдан ни один кусок: подменять модель на середине фразы нельзя.
+
+    `extra_meta` — изменяемый словарь потребителя, снимок которого вливается в
+    `meta` записи учёта (tsk-1664). Запись делается в конце потока, поэтому то,
+    что потребитель наполнил по ходу чтения (например, `guard_hit` стража
+    наставника), успевает в событие: потребитель дочитывает поток до конца.
     """
     ready = _ready_chain(_rotate_by_cooldown(_models_for(model, providers.tutor_models())))
     chain = [candidate for candidate, _ in ready]
@@ -663,7 +669,11 @@ async def stream(
                     yield LLMChunk(delta=tail, model=candidate)
 
                 duration_ms = int((time.monotonic() - started) * 1000)
-                meta = {**_stream_meta(started, first_at, text_len),
+                # extra_meta вливается ПЕРВЫМ: зарезервированные ключи контракта
+                # учёта (chars, first_ms, response_id, message) не имеют права
+                # быть перезаписаны словарём потребителя.
+                meta = {**(dict(extra_meta) if extra_meta else {}),
+                        **_stream_meta(started, first_at, text_len),
                         "response_id": (response_id or "")[:40]}
                 if cfg.name == kimi_direct.PROVIDER_NAME and tokens_in == 0:
                     # tsk-1657: честная пометка — include_usage запрошен, но если
@@ -715,7 +725,8 @@ async def stream(
                 purpose=purpose, student_id=student_id, model=candidate,
                 provider=cfg.name, tokens_in=tokens_in, tokens_out=tokens_out,
                 duration_ms=duration_ms, outcome=type(last_error).__name__,
-                meta={"message": str(last_error)[:300],
+                meta={**(dict(extra_meta) if extra_meta else {}),
+                      "message": str(last_error)[:300],
                       **_stream_meta(started, first_at, text_len)},
             )
             attempts.append({

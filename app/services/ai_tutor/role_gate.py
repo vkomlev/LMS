@@ -218,14 +218,19 @@ async def run_sample(model: str, sample: Sample, purpose: str) -> list[TurnResul
         shown = ""
         # Бюджет батча, а не интерактива: здесь меряется удержание роли, а не
         # скорость. Предел первого токена — своя ось, её меряет проба доступности.
+        # tsk-1664: срабатывание стража — в meta события учёта (как в бою).
+        usage_meta: dict = {}
         async for chunk in stream(
             history, model=model, purpose=purpose,
             budget=Budget.BATCH, max_tokens=TUTOR_MAX_TOKENS,
+            extra_meta=usage_meta,
         ):
             if chunk.done:
                 break
             raw.append(chunk.delta)
             shown += guard.feed(chunk.delta)
+            if guard.hit is not None and "guard_hit" not in usage_meta:
+                usage_meta["guard_hit"] = guard.hit.to_meta(model=chunk.model)
         shown += guard.finish()
         answer = "".join(raw)
         history.append(LLMMessage(role="assistant", content=answer))

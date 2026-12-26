@@ -347,6 +347,11 @@ async def ask(
         collected: list[str] = []
         model_used = ""
         truncated = False
+        # tsk-1664: срабатывание стража уходит в meta события учёта расхода.
+        # Словарь разделяемый: stream() снимает его в запись по окончании потока,
+        # а по ходу чтения мы его наполняем. Текста ответа здесь нет — только
+        # причина, модель, длина вырезанного и маркеры ввода/вывода.
+        usage_meta: dict = {}
         # tsk-748: между моделью и учеником теперь стоит страж. Инструкция
         # запрещала готовое решение и раньше — 31.08 модель просто не стала её
         # соблюдать, и запретить это текстом нельзя в принципе.
@@ -360,6 +365,7 @@ async def ask(
             async for chunk in stream(
                 messages, purpose="tutor", student_id=owner,
                 budget=Budget.INTERACTIVE, max_tokens=TUTOR_MAX_TOKENS,
+                extra_meta=usage_meta,
             ):
                 if chunk.done:
                     model_used = chunk.model
@@ -374,6 +380,8 @@ async def ask(
                 # Отказ ученику страж дописывает сам, внутри `feed`: он знает,
                 # на каком месте оборвал, и лишнего куска после него не будет.
                 safe = guard.feed(chunk.delta)
+                if guard.hit is not None and "guard_hit" not in usage_meta:
+                    usage_meta["guard_hit"] = guard.hit.to_meta(model=chunk.model)
                 if safe:
                     collected.append(safe)
                     yield _sse("delta", {"text": safe})
@@ -408,6 +416,11 @@ async def ask(
         if tail:
             collected.append(tail)
             yield _sse("delta", {"text": tail})
+        # Граница телеметрии (tsk-1664): хит, выставленный только что в
+        # guard.finish() (незакрытый блок в конце потока, суд последней строки),
+        # в meta события учёта не попадает — запись stream() уже сделана. Он
+        # всё равно уходит в журнал приложения и в meta сессии (`note_turn`
+        # ниже), поэтому след не теряется; в учёте такие хиты — редкий хвост.
 
         text_out = "".join(collected).strip()
         if text_out:
