@@ -28,6 +28,9 @@ _ALLOWED_TARIFF_KEYS = {
     "match_value",
     "is_default",
     "sort_order",
+    # tsk-1254: срок доступа и рассрочка — публичные поля тарифа.
+    "access_months",
+    "installments_allowed",
 }
 
 
@@ -143,6 +146,8 @@ async def test_paid_course_returns_active_tariffs_sorted(db, client):
         "match_value": "1",
         "is_default": True,
         "sort_order": 1,
+        "access_months": None,
+        "installments_allowed": False,
     }
     assert second["price_minor"] == 800000
     assert second["match_value"] == "2"

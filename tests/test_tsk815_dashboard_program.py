@@ -25,6 +25,7 @@ from app.services import homework_volume_service, student_dashboard_service
 #: только пока до его срока больше 400 дней: в марте `datetime.now(UTC)`
 #: обнулял их, и `test_non_graduate_gets_the_summer_argument` краснел при
 #: верном поведении сервиса.
+from tests.test_tsk741_homework import fixed_effort  # noqa: E402,F401
 from tests.test_tsk741_homework import _PACE_NOW  # noqa: E402
 
 
@@ -193,7 +194,7 @@ async def test_program_course_forecast_equals_the_program_forecast(db, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_early_targets_come_in_minutes_too(db, monkeypatch):
+async def test_early_targets_come_in_minutes_too(db, monkeypatch, fixed_effort):
     """Ранние сроки — в той же единице, что и весь блок (tsk-922).
 
     У Курунова (10 класс) 12.09 «нужно 51 мин в неделю» стояло рядом с

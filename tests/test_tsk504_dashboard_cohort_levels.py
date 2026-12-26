@@ -459,4 +459,6 @@ async def test_response_does_not_leak_peer_identity_or_raw_values(db, client):
     assert set(body["attendance"].keys()) == {
         "planned", "attended", "missed", "upcoming",
         "norm_source", "not_conducted", "discrepancy", "missed_level",
+        # tsk-1586: живая явка без компенсаций — публичное поле блока.
+        "live_attended",
     }
