@@ -1,3 +1,17 @@
+# LIVE_CHECK — 2026-12-26 (tsk-1666, фикс 422 дашборда методиста)
+
+Проверил: прод learn.victor-komlev.ru (выкат `2d4f92a`, рестарт lms.service 15:2x МСК) →
+эндпоинт `GET /api/v1/methodist/students-dashboard?from=2026-12-01&to=2026-12-26` под
+тестовым методистом (создан/удалён в этом же прогоне): HTTP 200, students=104,
+with_program=103, у всех 103 программных учеников `computed_at` теперь доходит в ответе
+(раньше response_model его отрезал — с этого поля SPW различает «расчёт ещё не прошёл»).
+Окно инцидента (записан на программу, строки в methodist_readiness_cache нет) на проде
+прямо сейчас пустое (`enrolled_without_cache=[]`, кэш свежий) — null-kind путь живьём
+не воспроизводится, он покрыт тестом `test_endpoint_pending_without_cache_row_no_422`
+(ред на старом коде подтверждён до выката). Схема ответа продовой OpenAPI
+(/docs → ProgramPaceRead) — kind/deadline nullable, computed_at в required.
+Тестовый методист зачищён (users/user_roles/user_session/identity_link, leftover=0).
+
 # LIVE_CHECK — 2026-12-21 (tsk-1645, tsk-1646)
 
 Проверил: фиксы grace_ahead и яруса extra ДЗ прогнаны по живой тестовой БД
