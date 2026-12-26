@@ -68,6 +68,10 @@ from app.services.program_scope_service import (
 # зовётся функцией, а не повторяется условием в каждой точке (иначе копии
 # разъезжаются — tsk-598).
 from app.services.content_grace_service import EMPTY_GRACE, compute_graced_items
+# tsk-1665: методистское правило оператора 26.12 — 8–9 классам из ЕГЭ-контента
+# только задания №1/4/7 без Python/Excel. Решение живёт в сервисе, здесь только
+# применение к эффективным строкам (как у graced/выборки).
+from app.services.junior_ege_content_service import hidden_task_ids
 # tsk-598: единый предикат обязательной очереди (tsk-247). Импортируется, а не
 # копируется словами: копия здесь уже разъехалась с очередью и дала 823 ложных
 # «курса с неоценёнными работами» из 824. Цикла нет — `teacher_queue_service`
@@ -2455,9 +2459,21 @@ class LearningEngineService:
             dropped = await self._sampled_out_task_ids(db, course_id, student_id, config)
 
         graced = await compute_graced_items(db, student_id, root_course_id or course_id)
-        if not dropped and not graced.tasks:
+        # tsk-1665: методистское правило для 8–9 классов — из ЕГЭ-контента
+        # только задания №1/4/7 и только без Python/Excel. Общий с ОГЭ курс
+        # (Python для ОГЭ) у ОГЭшника не трогаем — решение в сервисе.
+        junior_hidden = await hidden_task_ids(
+            db, student_id=student_id, course_id=course_id
+        )
+        if not dropped and not graced.tasks and not junior_hidden:
             return rows
-        return [row for row in rows if row[0] not in dropped and row[0] not in graced.tasks]
+        return [
+            row
+            for row in rows
+            if row[0] not in dropped
+            and row[0] not in graced.tasks
+            and row[0] not in junior_hidden
+        ]
 
     async def _effective_material_rows(
         self,
