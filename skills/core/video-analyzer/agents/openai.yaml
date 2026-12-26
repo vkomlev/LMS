@@ -1,0 +1,4 @@
+interface:
+  display_name: "Video Analyzer"
+  short_description: "Transcribe video, extract keyframes, build summaries"
+  default_prompt: "Разбери это видео: расшифровка, ключевые кадры и выжимка."

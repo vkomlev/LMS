@@ -75,6 +75,27 @@ _DEFAULT_CONTENT_TYPE = "application/octet-stream"
 #: заменяется. Пробелы и кириллица в ключе бакета работают, но ломают ручную
 #: сверку и ссылки в логах, а разделители пути открыли бы чужое пространство.
 _UNSAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+#: Расширение чистим отдельно: только буквы и цифры, без точек и подчёркиваний.
+_EXT_CLEAN_RE = re.compile(r"[^A-Za-z0-9]+")
+
+#: Тип содержимого → расширение, когда в имени его не осталось (tsk-1595).
+_EXT_BY_TYPE = {
+    "application/vnd.oasis.opendocument.presentation": ".odp",
+    "application/vnd.oasis.opendocument.spreadsheet": ".ods",
+    "application/vnd.oasis.opendocument.text": ".odt",
+    "application/pdf": ".pdf",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "text/plain": ".txt",
+    "text/csv": ".csv",
+    "application/zip": ".zip",
+    "application/json": ".json",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+}
 
 
 def _known(space: str) -> None:
@@ -124,10 +145,33 @@ def safe_name(filename: Optional[str]) -> str:
     его одинаково во всех пространствах. Показываемое человеку имя это не
     портит: оно хранится отдельно (у чека — в `receipt_name`, у вложения — в
     метаданных ответа).
+
+    tsk-1595: расширение чистится ОТДЕЛЬНО и не отрезается. Раньше точка входила
+    в набор `strip("._")`, и у имени целиком на кириллице («Презентация.odp»)
+    после замены кириллицы на `_` получалось `_.odp`, а strip съедал и
+    подчёркивание, и точку — оставалось `odp` без расширения. На проде так
+    легли 5 презентаций ОГЭ (задание 13).
     """
     base = os.path.basename(filename or "attachment")
-    cleaned = _UNSAFE_NAME_RE.sub("_", base).strip("._")
-    return cleaned or "attachment"
+    stem, ext = os.path.splitext(base)
+    stem_clean = _UNSAFE_NAME_RE.sub("_", stem).strip("._") or "attachment"
+    ext_clean = _EXT_CLEAN_RE.sub("", ext.lstrip(".")).lower()
+    name = f"{stem_clean[:120]}.{ext_clean}" if ext_clean else stem_clean[:120]
+    return name or "attachment"
+
+
+def ensure_extension(filename: str, media_type: Optional[str]) -> str:
+    """Дописать расширение по типу содержимого, если в имени его нет (tsk-1595).
+
+    Нужно для файлов, загруженных до починки `safe_name`: ключ у них уже без
+    расширения, переименование сломало бы ссылки в `answer_json`, поэтому
+    расширение возвращаем на отдаче — иначе браузер сохраняет файл без типа и
+    его нечем открыть.
+    """
+    if os.path.splitext(filename)[1]:
+        return filename
+    ext = _EXT_BY_TYPE.get((media_type or "").split(";")[0].strip().lower())
+    return f"{filename}{ext}" if ext else filename
 
 
 def s3_enabled() -> bool:

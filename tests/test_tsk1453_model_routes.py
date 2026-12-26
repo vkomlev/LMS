@@ -19,6 +19,8 @@ SOL = "openai/gpt-6.1-sol"
 LUNA = "openai/gpt-5.6-luna"
 GLM = "z-ai/glm-5.3-flash"
 STABLE = {"name": "auto", "strategy": "stable"}
+# tsk-1589: Terra закреплена за provider-7 (стенд-проба 25/25, чистый вход).
+TERRA_ROUTE = "provider-7"
 MESSAGES = [LLMMessage(role="user", content="Дай одну подсказку про цикл.")]
 
 
@@ -59,7 +61,7 @@ def reply(**changes):
 
 
 @pytest.mark.parametrize("model, route", [
-    (TERRA, STABLE), (SOL, STABLE), (GLM, STABLE),
+    (TERRA, TERRA_ROUTE), (SOL, STABLE), (GLM, STABLE),
     ("openai/gpt-6.1-terra-other", None),
     ("anthropic-direct/claude-haiku-5-5", None), ("unknown/model", None),
 ])
@@ -74,7 +76,14 @@ def test_approved_default_chains(monkeypatch):
     for name in ("LLM_TUTOR_MODELS", "LLM_JUDGE_MODELS", "LLM_FEEDBACK_MODELS"):
         monkeypatch.delenv(name, raising=False)
     assert providers.tutor_models() == [GLM]
-    assert providers.judge_models() == [TERRA, LUNA]
+    # tsk-1614 (2026-12-08): единый список оператора для некритичных задач.
+    assert providers.judge_models() == [
+        "deepseek/deepseek-v4.1-flash-1017",
+        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-v4-flash-0731",
+        "openai/gpt-6.1-terra",
+        "openai/gpt-6-luna",
+    ]
     assert not any("anthropic" in m for m in providers.feedback_models())
 
 
@@ -98,12 +107,12 @@ async def test_judge_fallback_stays_on_stable_routes(monkeypatch, failure):
     result = await client.complete(MESSAGES, purpose="code_review")
     assert result.model == LUNA
     assert [(b["model"], b.get("provider")) for b in sent] == [
-        (TERRA, STABLE), (LUNA, None),
+        (TERRA, TERRA_ROUTE), (LUNA, None),
     ]
 
 
 @pytest.mark.asyncio
-async def test_explicit_terra_uses_stable_route(monkeypatch):
+async def test_explicit_terra_uses_pinned_route(monkeypatch):
     sent = []
 
     def handler(request):
@@ -113,7 +122,7 @@ async def test_explicit_terra_uses_stable_route(monkeypatch):
     mount(monkeypatch, handler)
     result = await client.complete(MESSAGES, purpose="code_review", model=TERRA)
     assert result.model == TERRA
-    assert sent[0]["provider"] == STABLE
+    assert sent[0]["provider"] == TERRA_ROUTE
 
 
 @pytest.mark.asyncio
@@ -145,11 +154,11 @@ async def test_429_preserves_provider_cooldown(monkeypatch):
     with pytest.raises(LLMRateLimited):
         await client.complete(MESSAGES, purpose="code_review")
     assert len(sent) == 1
-    assert sent[0]["provider"] == STABLE
+    assert sent[0]["provider"] == TERRA_ROUTE
 
 
 @pytest.mark.parametrize("judge, model, route", [
-    (True, TERRA, STABLE), (True, SOL, STABLE), (False, GLM, STABLE),
+    (True, TERRA, TERRA_ROUTE), (True, SOL, STABLE), (False, GLM, STABLE),
 ])
 def test_monthly_bakeoff_uses_same_routes(monkeypatch, judge, model, route):
     from scripts import llm_model_bakeoff as bakeoff
@@ -188,7 +197,7 @@ def post(base, key, path, payload, timeout):
 stand._post = post
 if sys.argv[2] == 'judge':
     stand.judge_probe('openai/gpt-6.1-terra', 'system', 'user', 'https://invalid.invalid', 'test-key')
-    assert sent[0]['provider'] == {'name': 'auto', 'strategy': 'stable'}
+    assert sent[0]['provider'] == 'provider-7'
 else:
     stand.probe('z-ai/glm-5.3-flash', 'system', 'https://invalid.invalid', 'test-key')
     assert sent[0]['provider'] == {'name': 'auto', 'strategy': 'stable'}
@@ -216,7 +225,7 @@ async def test_weekly_judge_uses_live_cap_and_seed(monkeypatch):
     assert good, reason
     assert sent[0]["max_tokens"] == JUDGE_MAX_TOKENS
     assert sent[0]["seed"] == 42
-    assert sent[0]["provider"] == STABLE
+    assert sent[0]["provider"] == TERRA_ROUTE
 
 
 @pytest.mark.asyncio

@@ -347,3 +347,117 @@ async def test_answer_and_skip_are_rejected_while_paused(db):
     with pytest.raises(DomainError) as skip_error:
         await service.skip_initial(db, run_id=run["run_id"], item_id=item_id, student_id=student, request_id="paused-skip")
     assert skip_error.value.status_code == 409
+
+
+async def test_unfinished_map_is_neutral_and_staff_acl(db):
+    student, _, variant_id = await _fixture(db)
+    run = await service.start_run(db, student_id=student, variant_id=variant_id)
+    await service.transition(db, run_id=run["run_id"], student_id=student, action="pause")
+    root = (await db.execute(text("SELECT root_course_id FROM exam_variant WHERE id=:id"), {"id": variant_id})).scalar_one()
+    progress = await service.get_map(db, student_id=student, root_course_id=root, exam_kind="ege")
+    column = progress["columns"][0]
+    assert column["status"] == "paused"
+    assert column["answered_count"] == 0
+    assert column["primary_score"] is None
+    assert column["result_label"] is None
+    assert {cell["color"] for cell in column["cells"]} == {"neutral"}
+    with pytest.raises(DomainError) as denied:
+        await service.get_staff_map(db, user_id=999999, student_id=student, root_course_id=root, exam_kind="ege", elevated=False)
+    assert denied.value.status_code == 403
+    teacher = Users(email=f"{_uid()}@example.com", full_name="Преподаватель")
+    db.add(teacher)
+    await db.flush()
+    await db.execute(text("INSERT INTO student_teacher_links(student_id,teacher_id) VALUES(:student,:teacher)"), {"student": student, "teacher": teacher.id})
+    linked = await service.get_staff_map(db, user_id=teacher.id, student_id=student, root_course_id=root, exam_kind="ege", elevated=False)
+    assert linked["columns"][0]["answered_count"] == 0
+    elevated = await service.get_staff_map(db, user_id=888888, student_id=student, root_course_id=root, exam_kind="ege", elevated=True)
+    assert elevated["columns"][0]["primary_score"] is None
+
+
+async def test_staff_map_endpoint_rejects_student_and_unlinked_teacher(client, db, monkeypatch):
+    from app.api.v1 import exam_progress as api
+
+    monkeypatch.setattr(api.settings, "exam_progress_enabled", True)
+    student, _, variant_id = await _fixture(db)
+    teacher = Users(email=f"{_uid()}@example.com", full_name="Преподаватель")
+    db.add(teacher)
+    await db.flush()
+    await db.execute(text("INSERT INTO user_roles(user_id,role_id) SELECT :id,id FROM roles WHERE name='teacher'"), {"id": teacher.id})
+    root = (await db.execute(text("SELECT root_course_id FROM exam_variant WHERE id=:id"), {"id": variant_id})).scalar_one()
+    student_token, _, _ = await create_session(db, user_id=student)
+    teacher_token, _, _ = await create_session(db, user_id=teacher.id)
+    await db.commit()
+    url = f"/api/v1/exam-progress/teacher/students/{student}/map?root_course_id={root}&exam_kind=ege"
+    own = await client.get(url, headers={"Authorization": f"Bearer {student_token}"})
+    assert own.status_code == 403
+    idor = await client.get(url, headers={"Authorization": f"Bearer {teacher_token}"})
+    assert idor.status_code == 403
+    await db.execute(text("INSERT INTO student_teacher_links(student_id,teacher_id) VALUES(:student,:teacher)"), {"student": student, "teacher": teacher.id})
+    await db.commit()
+    allowed = await client.get(url, headers={"Authorization": f"Bearer {teacher_token}"})
+    assert allowed.status_code == 200, allowed.text
+
+
+async def test_video_hint_notifications_dedupe_and_skip_resolved(db):
+    student, task_id, variant_id = await _fixture(db)
+    run = await service.start_run(db, student_id=student, variant_id=variant_id)
+    item_id = run["items"][0]["item_id"]
+    await service.finish_initial(db, run_id=run["run_id"], student_id=student)
+    video = "https://vkvideo.ru/video-1_2"
+    await db.execute(text("UPDATE tasks SET task_content=jsonb_set(task_content,'{hints_video}',CAST(:video AS JSONB)) WHERE id=:id"), {"video": json.dumps([video]), "id": task_id})
+    first = await service.notify_video_hint(db, task_id=task_id, video_url=video)
+    retry = await service.notify_video_hint(db, task_id=task_id, video_url=video)
+    assert first == {"matched": 1, "created": 1, "duplicates": 0}
+    assert retry == {"matched": 1, "created": 0, "duplicates": 1}
+    right = StudentAnswer.model_validate({"type": "SC", "response": {"selected_option_ids": ["b"]}})
+    await service.answer_review(db, run_id=run["run_id"], item_id=item_id, student_id=student, request_id="video-resolved", answer=right, phase="review", reflection_reason="missing_rule", reflection_comment=None)
+    resolved = await service.notify_video_hint(db, task_id=task_id, video_url=video)
+    assert resolved == {"matched": 0, "created": 0, "duplicates": 0}
+    count = (await db.execute(text("SELECT count(*) FROM notifications WHERE user_id=:id AND kind='exam_video_hint'"), {"id": student})).scalar_one()
+    assert count == 1
+
+
+async def test_exam_attachment_upload_and_answer_roundtrip(db):
+    from io import BytesIO
+    from fastapi import UploadFile
+    from app.services import attachment_storage
+
+    student, task_id, variant_id = await _fixture(db)
+    run = await service.start_run(db, student_id=student, variant_id=variant_id)
+    item_id = run["items"][0]["item_id"]
+    uploaded = await service.upload_attachment(db, run_id=run["run_id"], item_id=item_id, student_id=student, file=UploadFile(file=BytesIO(b"4"), filename="reshenie.txt"))
+    created_ids = [uploaded["attachment_id"]]
+    try:
+        assert uploaded["filename"] == "reshenie.txt"
+        assert uploaded["size_bytes"] == 1
+        content = {"type": "SA_COM", "title": "2+2", "stem": "2+2?"}
+        checker = {"task_content": content, "solution_rules": {"max_score": 1, "short_answer": {"accepted_answers": [{"value": "4", "score": 1}]}}, "max_score": 1, "checker_version": "1"}
+        await db.execute(text("UPDATE exam_run_item SET public_content=CAST(:content AS JSONB),checker_snapshot=CAST(:checker AS JSONB) WHERE id=:id"), {"content": json.dumps(content), "checker": json.dumps(checker), "id": item_id})
+        answer = StudentAnswer.model_validate({"type": "SA_COM", "response": {"value": "5", "comment": "Решение", "meta": {"attachments": [uploaded]}}})
+        await service.answer_initial(db, run_id=run["run_id"], item_id=item_id, student_id=student, request_id="attachment-answer", answer=answer, phase="initial")
+        await service.finish_initial(db, run_id=run["run_id"], student_id=student)
+        saved = (await db.execute(text("SELECT answer_json FROM task_results WHERE user_id=:student AND source_system='exam_initial'"), {"student": student})).scalar_one()
+        assert saved["response"]["meta"]["attachments"][0]["attachment_id"] == uploaded["attachment_id"]
+        initial_result_id = (await db.execute(text("SELECT initial_result_id FROM exam_run_item WHERE id=:id"), {"id": item_id})).scalar_one()
+        await service.answer_review(db, run_id=run["run_id"], item_id=item_id, student_id=student, request_id="attachment-review-no-upload", answer=answer, phase="review", reflection_reason=None, reflection_comment=None)
+        review_attempt_id = (await db.execute(text("SELECT attempt_id FROM task_results WHERE user_id=:student AND source_system='exam_review' ORDER BY id DESC LIMIT 1"), {"student": student})).scalar_one()
+        initial_attempt_id = (await db.execute(text("SELECT attempt_id FROM task_results WHERE id=:id"), {"id": initial_result_id})).scalar_one()
+        assert review_attempt_id != initial_attempt_id
+        assert (await db.execute(text("SELECT finished_at FROM attempts WHERE id=:id"), {"id": review_attempt_id})).scalar_one() is not None
+        assert (await db.execute(text("SELECT initial_result_id FROM exam_run_item WHERE id=:id"), {"id": item_id})).scalar_one() == initial_result_id
+        second = await service.upload_attachment(db, run_id=run["run_id"], item_id=item_id, student_id=student, file=UploadFile(file=BytesIO(b"review"), filename="review.txt"))
+        created_ids.append(second["attachment_id"])
+        review_answer = StudentAnswer.model_validate({"type": "SA_COM", "response": {"value": "5", "comment": "РНО", "meta": {"attachments": [second]}}})
+        await service.answer_review(db, run_id=run["run_id"], item_id=item_id, student_id=student, request_id="attachment-review", answer=review_answer, phase="review", reflection_reason=None, reflection_comment=None)
+        third = await service.upload_attachment(db, run_id=run["run_id"], item_id=item_id, student_id=student, file=UploadFile(file=BytesIO(b"new"), filename="new.txt"))
+        created_ids.append(third["attachment_id"])
+        assert await attachment_storage.exists(attachment_storage.ATTEMPTS, second["attachment_id"]) is True
+        other = Users(email=f"{_uid()}@example.com", full_name="Другой ученик")
+        db.add(other)
+        await db.flush()
+        with pytest.raises(DomainError) as denied:
+            await service.upload_attachment(db, run_id=run["run_id"], item_id=item_id, student_id=other.id, file=UploadFile(file=BytesIO(b"x"), filename="x.txt"))
+        assert denied.value.status_code == 404
+    finally:
+        for attachment_id in created_ids:
+            await attachment_storage.delete(attachment_storage.ATTEMPTS, attachment_id)

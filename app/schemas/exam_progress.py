@@ -10,7 +10,7 @@ from app.schemas.task_content import TaskContent
 
 ExamKind = Literal["ege", "oge"]
 RunStatus = Literal["in_progress", "paused", "review", "completed"]
-CellColor = Literal["green", "yellow", "red", "orange"]
+CellColor = Literal["green", "yellow", "red", "orange", "neutral"]
 InitialOutcome = Literal["correct", "wrong", "blank"]
 ReflectionReason = Literal[
     "missing_rule", "algorithm_error", "calculation_error", "misread_condition",
@@ -129,10 +129,12 @@ class ExamMapColumn(BaseModel):
     variant_id: int
     title: str
     sequence: int
+    status: RunStatus
     started_at: datetime
     active_seconds: int = Field(ge=0)
-    primary_score: int = Field(ge=0)
-    result_label: str
+    answered_count: int = Field(ge=0)
+    primary_score: int | None = Field(default=None, ge=0)
+    result_label: str | None = None
     cells: list[ExamMapCell]
 
 
@@ -148,6 +150,17 @@ class ExamMapRead(BaseModel):
     exam_kind: ExamKind
     exam_numbers: list[int]
     columns: list[ExamMapColumn]
+
+
+class ExamVideoHintNotificationRequest(BaseModel):
+    task_id: int = Field(gt=0)
+    video_url: str = Field(min_length=10, max_length=2000)
+
+
+class ExamVideoHintNotificationResponse(BaseModel):
+    matched: int = Field(ge=0)
+    created: int = Field(ge=0)
+    duplicates: int = Field(ge=0)
 
 
 class ExamReviewQueueStudent(BaseModel):

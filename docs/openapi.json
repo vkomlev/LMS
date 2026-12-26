@@ -34658,6 +34658,105 @@
         }
       }
     },
+    "/api/v1/exam-progress/video-hints/notify": {
+      "post": {
+        "tags": [
+          "exam-progress"
+        ],
+        "summary": "Notify Video Hint",
+        "operationId": "notify_video_hint_api_v1_exam_progress_video_hints_notify_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExamVideoHintNotificationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamVideoHintNotificationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/exam-progress/me/runs/start": {
       "post": {
         "tags": [
@@ -35132,6 +35231,123 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExamRunRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exam-progress/me/runs/{run_id}/items/{item_id}/attachments": {
+      "post": {
+        "tags": [
+          "exam-progress"
+        ],
+        "summary": "Upload Exam Attachment",
+        "operationId": "upload_exam_attachment_api_v1_exam_progress_me_runs__run_id__items__item_id__attachments_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_exam_attachment_api_v1_exam_progress_me_runs__run_id__items__item_id__attachments_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptAttachmentRead"
                 }
               }
             }
@@ -35780,6 +35996,122 @@
                     "$ref": "#/components/schemas/ExamVariantRead"
                   },
                   "title": "Response List Variants Api V1 Exam Progress Me Variants Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/exam-progress/teacher/students/{student_id}/map": {
+      "get": {
+        "tags": [
+          "exam-progress"
+        ],
+        "summary": "Staff Student Map",
+        "operationId": "staff_student_map_api_v1_exam_progress_teacher_students__student_id__map_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "student_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Student Id"
+            }
+          },
+          {
+            "name": "root_course_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Root Course Id"
+            }
+          },
+          {
+            "name": "exam_kind",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Exam Kind"
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExamMapRead"
                 }
               }
             }
@@ -52366,7 +52698,7 @@
           "methodist_students_dashboard"
         ],
         "summary": "Get Students Dashboard",
-        "description": "Посещаемость, доля трудностей, скорость и дисциплина ДЗ по ученикам.",
+        "description": "Посещаемость, доля трудностей, скорость и дисциплина ДЗ по ученикам.\n\nmethodist/admin — вся когорта; teacher (tsk-1588) — только свои ученики\n(`student_teacher_links`) и среднее по ним; запрошенный student_id вне\nсвоего списка — общий 403, как у детального экрана (не раскрываем ACL).",
         "operationId": "get_students_dashboard_api_v1_methodist_students_dashboard_get",
         "security": [
           {
@@ -52416,6 +52748,18 @@
               "title": "Student Id"
             },
             "description": "Один ученик (опционально)"
+          },
+          {
+            "name": "own_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Ограничить выдачу своими учениками (student_teacher_links)",
+              "default": false,
+              "title": "Own Only"
+            },
+            "description": "Ограничить выдачу своими учениками (student_teacher_links)"
           },
           {
             "name": "exclude_graduates_test",
@@ -52704,6 +53048,437 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PublicCourseOffer"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/poligon/register": {
+      "post": {
+        "tags": [
+          "poligon"
+        ],
+        "summary": "Регистрация ученика учебного полигона (только ветка poligon)",
+        "description": "Создать ученика полигона: имя + email (tsk-1468).\n\nМодель создания — по образцу scripts/poligon_seed.py: INSERT в users,\nstudent-роль через ensure_student_role, identity_link 'email'.\nПовторный email → 409 с понятным сообщением (двойная защита: явный SELECT\nдо INSERT + перехват IntegrityError от partial unique index на users.email\nпри гонке). 500 здесь недопустимы — форма регистрации публичная.",
+        "operationId": "register_student_api_v1_poligon_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoligonRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoligonRegisterResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Email уже зарегистрирован"
+          },
+          "422": {
+            "description": "Невалидные имя/email"
+          }
+        }
+      }
+    },
+    "/api/v1/poligon/login-by-email": {
+      "post": {
+        "tags": [
+          "poligon"
+        ],
+        "summary": "Вход ученика полигона по email без письма (только ветка poligon)",
+        "description": "Вход по email для самозарегистрированных учеников полигона (tsk-1469).\n\nПесочница без реальной почты: подтверждение владения email не выполняется\n(это осознанный dev-вход уровня «полигон», как выбор персоны). Защита от\nчужих аккаунтов — трёхслойная:\n  1. X-API-Key (constant-time) — ключ знает только серверный прокси SPW,\n     прямые анонимные вызовы к LMS отсекаются;\n  2. пользователь обязан существовать в БД СВОЕГО tier'а (полигон живёт\n     на отдельных БД poligon_dev/test/stage, боевых аккаунтов там нет) —\n     это ОСНОВНАЯ защита от входа под боевым аккаунтом;\n  3. у пользователя обязана быть роль student и НЕ должно быть других\n     ролей (teacher/methodist/admin) — её получают и посевные ученики\n     (scripts/poligon_seed.py), и зарегистрированные через\n     /poligon/register (tsk-1468). Слой 3 — defense-in-depth на случай\n     ошибочного подключения к чужой БД, он НЕ заменяет слой 2.\nСессия выдаётся по образцу /auth/test/issue-session: TTL=3600,\nHttpOnly-cookie через set_session_cookie, audit без значения cookie.",
+        "operationId": "login_by_email_api_v1_poligon_login_by_email_post",
+        "parameters": [
+          {
+            "name": "X-API-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PoligonLoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cookie-сессия выдана",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PoligonLoginResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid X-API-Key"
+          },
+          "403": {
+            "description": "Аккаунт не является учеником полигона"
+          },
+          "404": {
+            "description": "Пользователь с таким email не найден"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/poligon/catalog": {
+      "get": {
+        "tags": [
+          "poligon"
+        ],
+        "summary": "Get Catalog",
+        "description": "Публичный каталог — только курсы полигона (course_uid LIKE 'poligon-%'),\nаномалия для Г9 (`poligon-sql-anomaly-*`) сознательно НЕ включена в выдачу —\nона находится только прямым SQL-запросом к БД, не через API.",
+        "operationId": "get_catalog_api_v1_poligon_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CatalogCourseOut"
+                  },
+                  "type": "array",
+                  "title": "Response Get Catalog Api V1 Poligon Catalog Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/poligon/promo/apply": {
+      "post": {
+        "tags": [
+          "poligon"
+        ],
+        "summary": "Apply Promo",
+        "operationId": "apply_promo_api_v1_poligon_promo_apply_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoApplyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromoApplyResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/poligon/checkout": {
+      "post": {
+        "tags": [
+          "poligon"
+        ],
+        "summary": "Checkout",
+        "operationId": "checkout_api_v1_poligon_checkout_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckoutRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/poligon/enroll": {
+      "post": {
+        "tags": [
+          "poligon"
+        ],
+        "summary": "Enroll",
+        "description": "DEFECT (класс 3 реестра): исключение из БД (например, гонка/конфликт)\nнамеренно проглатывается без re-raise и без отдельного commit — ответ\nвсегда 200/enrolled=true, даже если запись физически не создалась.\nЭто НЕ демонстрация «как правильно» — это воспроизведение реального\nкласса ошибок (см. project_lms_service_side_effects в памяти проекта:\nкоммит-в-чужой-транзакции — одна из самых частых причин именно такого\nрасхождения в проде).",
+        "operationId": "enroll_api_v1_poligon_enroll_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollResponse"
                 }
               }
             }
@@ -56012,6 +56787,108 @@
         }
       }
     },
+    "/api/v1/methodist/students-without-messenger": {
+      "get": {
+        "tags": [
+          "methodist_messenger"
+        ],
+        "summary": "Ученики без привязанного мессенджера (TG/VK)",
+        "description": "Список активных учеников без единого канала связи (TG/VK).\n\nИсточник тот же, что у суточного напоминания tsk-1637: пустой `tg_id`,\nнет `identity_link` kind='tg'/'vk', нет активной строки `messenger_link`;\nпо умолчанию требуется действующая платная подписка (код плана не\ntest/demo/alumni). Список полный (не только те, кому уже ушло\nнапоминание), троттлинга «раз в 7 дней» здесь нет.",
+        "operationId": "get_students_without_messenger_api_v1_methodist_students_without_messenger_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          },
+          {
+            "APIKeyQuery": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "include_unpaid",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "true — включить учеников без действующей платной подписки (полный список для разбора методистом/админом). По умолчанию список как у суточного напоминания: только платящие ученики.",
+              "default": false,
+              "title": "Include Unpaid"
+            },
+            "description": "true — включить учеников без действующей платной подписки (полный список для разбора методистом/админом). По умолчанию список как у суточного напоминания: только платящие ученики."
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Token"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "name": "session",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudentsWithoutMessengerRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system-settings": {
       "get": {
         "tags": [
@@ -57267,7 +58144,14 @@
             "title": "Student Id"
           },
           "issued_by_user_id": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Issued By User Id"
           },
           "url": {
@@ -59117,6 +60001,20 @@
         ],
         "title": "Body_upload_attempt_attachment_api_v1_attempts__attempt_id__attachments_post"
       },
+      "Body_upload_exam_attachment_api_v1_exam_progress_me_runs__run_id__items__item_id__attachments_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_exam_attachment_api_v1_exam_progress_me_runs__run_id__items__item_id__attachments_post"
+      },
       "Body_upload_help_request_attachment_api_v1_learning_help_requests_attachments_post": {
         "properties": {
           "file": {
@@ -59822,6 +60720,34 @@
         "title": "CapabilityState",
         "description": "Состояние одной возможности для интерфейса ученика.\n\n`remaining` и `limit` заполнены только у счётной возможности. `warn` —\nпризнак «осталось мало»: порог считает сервер, а не каждый клиент по-своему,\nиначе веб и бот однажды предупредят на разных числах."
       },
+      "CatalogCourseOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "course_uid": {
+            "type": "string",
+            "title": "Course Uid"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "price": {
+            "type": "number",
+            "title": "Price"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "course_uid",
+          "title",
+          "price"
+        ],
+        "title": "CatalogCourseOut"
+      },
       "ChargeRead": {
         "properties": {
           "id": {
@@ -60311,6 +61237,64 @@
         "type": "object",
         "title": "CheckResultDetails",
         "description": "Расширенная информация о проверке ответа.\n\nПоля опциональны и используются по ситуации:\n- для SC/MC: correct_options, user_options;\n- для SA/SA_COM: matched_short_answer;\n- для TA: rubric_scores."
+      },
+      "CheckoutRequest": {
+        "properties": {
+          "course_id": {
+            "type": "integer",
+            "title": "Course Id"
+          },
+          "promo_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promo Code"
+          },
+          "payment_method": {
+            "type": "string",
+            "pattern": "^(card|wallet)$",
+            "title": "Payment Method"
+          }
+        },
+        "type": "object",
+        "required": [
+          "course_id",
+          "payment_method"
+        ],
+        "title": "CheckoutRequest"
+      },
+      "CheckoutResponse": {
+        "properties": {
+          "order_id": {
+            "type": "integer",
+            "title": "Order Id"
+          },
+          "promo_applied": {
+            "type": "boolean",
+            "title": "Promo Applied"
+          },
+          "discount_percent": {
+            "type": "integer",
+            "title": "Discount Percent"
+          },
+          "amount_charged": {
+            "type": "number",
+            "title": "Amount Charged"
+          }
+        },
+        "type": "object",
+        "required": [
+          "order_id",
+          "promo_applied",
+          "discount_percent",
+          "amount_charged"
+        ],
+        "title": "CheckoutResponse"
       },
       "ClientsAlumniKpi": {
         "properties": {
@@ -62474,6 +63458,39 @@
           "is_completed": {
             "type": "boolean",
             "title": "Is Completed"
+          },
+          "root_course_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Course Id"
+          },
+          "root_course_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Course Uid"
+          },
+          "root_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Title"
           }
         },
         "type": "object",
@@ -64736,6 +65753,32 @@
         "title": "EndSlotsSlotOutcome",
         "description": "Что произойдёт с одним слотом."
       },
+      "EnrollRequest": {
+        "properties": {
+          "course_id": {
+            "type": "integer",
+            "title": "Course Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "course_id"
+        ],
+        "title": "EnrollRequest"
+      },
+      "EnrollResponse": {
+        "properties": {
+          "enrolled": {
+            "type": "boolean",
+            "title": "Enrolled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enrolled"
+        ],
+        "title": "EnrollResponse"
+      },
       "EscalationItem": {
         "properties": {
           "id": {
@@ -64961,7 +66004,8 @@
               "green",
               "yellow",
               "red",
-              "orange"
+              "orange",
+              "neutral"
             ],
             "title": "Color"
           },
@@ -65003,6 +66047,16 @@
             "type": "integer",
             "title": "Sequence"
           },
+          "status": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "paused",
+              "review",
+              "completed"
+            ],
+            "title": "Status"
+          },
           "started_at": {
             "type": "string",
             "format": "date-time",
@@ -65013,13 +66067,32 @@
             "minimum": 0.0,
             "title": "Active Seconds"
           },
-          "primary_score": {
+          "answered_count": {
             "type": "integer",
             "minimum": 0.0,
+            "title": "Answered Count"
+          },
+          "primary_score": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Primary Score"
           },
           "result_label": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Result Label"
           },
           "cells": {
@@ -65036,10 +66109,10 @@
           "variant_id",
           "title",
           "sequence",
+          "status",
           "started_at",
           "active_seconds",
-          "primary_score",
-          "result_label",
+          "answered_count",
           "cells"
         ],
         "title": "ExamMapColumn"
@@ -65213,7 +66286,8 @@
                   "green",
                   "yellow",
                   "red",
-                  "orange"
+                  "orange",
+                  "neutral"
                 ]
               },
               {
@@ -65568,6 +66642,53 @@
           "can_start"
         ],
         "title": "ExamVariantRead"
+      },
+      "ExamVideoHintNotificationRequest": {
+        "properties": {
+          "task_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Task Id"
+          },
+          "video_url": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Video Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "video_url"
+        ],
+        "title": "ExamVideoHintNotificationRequest"
+      },
+      "ExamVideoHintNotificationResponse": {
+        "properties": {
+          "matched": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Matched"
+          },
+          "created": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Created"
+          },
+          "duplicates": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Duplicates"
+          }
+        },
+        "type": "object",
+        "required": [
+          "matched",
+          "created",
+          "duplicates"
+        ],
+        "title": "ExamVideoHintNotificationResponse"
       },
       "ExtendAccessRequest": {
         "properties": {
@@ -78492,6 +79613,82 @@
         "title": "PlanUnmatchedStudent",
         "description": "Кому вёрстка не дала того, что он просил, — список для личного разговора."
       },
+      "PoligonLoginRequest": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "title": "PoligonLoginRequest"
+      },
+      "PoligonLoginResponse": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "full_name": {
+            "type": "string",
+            "title": "Full Name"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "full_name",
+          "message"
+        ],
+        "title": "PoligonLoginResponse"
+      },
+      "PoligonRegisterRequest": {
+        "properties": {
+          "full_name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Full Name"
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": [
+          "full_name",
+          "email"
+        ],
+        "title": "PoligonRegisterRequest"
+      },
+      "PoligonRegisterResponse": {
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "user_id",
+          "message"
+        ],
+        "title": "PoligonRegisterResponse"
+      },
       "PresenceRequest": {
         "properties": {
           "interacted": {
@@ -78990,28 +80187,18 @@
         "title": "PricingHint",
         "description": "tsk-1124 Ф6: какой тариф подсказывает группа расписания. Только чтение —\nсменить тариф методист может в оплате ученика, сам сервер деньги не двигает."
       },
-      "ProgramRead": {
+      "ProgramPaceRead": {
         "properties": {
           "kind": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "type": "string",
+            "enum": [
+              "oge",
+              "ege"
             ],
             "title": "Kind"
           },
           "deadline": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
             "title": "Deadline"
           },
           "on_track": {
@@ -79025,21 +80212,47 @@
             ],
             "title": "On Track"
           },
-          "computed_at": {
+          "deficit_minutes_per_week": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "number"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Computed At"
+            "title": "Deficit Minutes Per Week"
+          },
+          "deficit_items_per_week": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deficit Items Per Week"
+          },
+          "plan_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Share"
           }
         },
         "type": "object",
-        "title": "ProgramRead",
-        "description": "tsk-1536: вердикт «успевает ли к экзамену» из материализованного кэша.\n\nБлок есть только у учеников программ подготовки ЕГЭ/ОГЭ. ``on_track``\nNULL — темп измерить не по чему; весь блок NULL-полей — фоновый расчёт\nещё не дошёл до этого ученика («нет данных» на экране). Ученик вне\nпрограмм получает ``program = None`` (на экране «—»)."
+        "required": [
+          "kind",
+          "deadline"
+        ],
+        "title": "ProgramPaceRead",
+        "description": "tsk-1536: успевает ли ученик к экзамену (расчёт tsk-815).\n\nТот же расчёт и порог, что в сводке преподавателя на занятии\n(student-verdict.ts): null в `on_track` — данных о темпе пока нет."
       },
       "ProgressBulkResponse": {
         "properties": {
@@ -79479,6 +80692,39 @@
         ],
         "title": "ProgressTreeResponse",
         "description": "Прогресс ученика по дереву курса + список доступных курсов для селектора."
+      },
+      "PromoApplyRequest": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 11,
+            "minLength": 1,
+            "title": "Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "PromoApplyRequest"
+      },
+      "PromoApplyResponse": {
+        "properties": {
+          "promo_applied": {
+            "type": "boolean",
+            "title": "Promo Applied"
+          },
+          "discount_percent": {
+            "type": "integer",
+            "title": "Discount Percent"
+          }
+        },
+        "type": "object",
+        "required": [
+          "promo_applied",
+          "discount_percent"
+        ],
+        "title": "PromoApplyResponse"
       },
       "PublicCourseOffer": {
         "properties": {
@@ -86049,7 +87295,7 @@
           "program": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/ProgramRead"
+                "$ref": "#/components/schemas/ProgramPaceRead"
               },
               {
                 "type": "null"
@@ -86942,6 +88188,44 @@
         "title": "StudentSubscriptionState",
         "description": "Тариф ученика: действующий и вся история.\n\nИстория отдаётся целиком: вопрос персонала звучит как «почему у него такой\nтариф», и ответ на него — предыдущая строка с причиной и автором."
       },
+      "StudentWithoutMessengerRead": {
+        "properties": {
+          "student_id": {
+            "type": "integer",
+            "title": "Student Id",
+            "description": "ID ученика"
+          },
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name",
+            "description": "Имя ученика"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email",
+            "description": "Email ученика"
+          }
+        },
+        "type": "object",
+        "required": [
+          "student_id"
+        ],
+        "title": "StudentWithoutMessengerRead"
+      },
       "StudentsDashboardRead": {
         "properties": {
           "from": {
@@ -86981,6 +88265,28 @@
           "group_average"
         ],
         "title": "StudentsDashboardRead"
+      },
+      "StudentsWithoutMessengerRead": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Сколько учеников без привязанного мессенджера"
+          },
+          "students": {
+            "items": {
+              "$ref": "#/components/schemas/StudentWithoutMessengerRead"
+            },
+            "type": "array",
+            "title": "Students"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "students"
+        ],
+        "title": "StudentsWithoutMessengerRead"
       },
       "SubscriptionChangeRequest": {
         "properties": {
@@ -94646,6 +95952,28 @@
             "type": "boolean",
             "title": "Is Active",
             "default": true
+          },
+          "root_course_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Course Id"
+          },
+          "root_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Title"
           },
           "course": {
             "$ref": "#/components/schemas/CourseRead"

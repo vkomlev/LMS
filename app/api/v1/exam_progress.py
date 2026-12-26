@@ -1,7 +1,7 @@
 """API карты прогресса: публикация и initial flow (tsk-1524)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,9 +9,11 @@ from app.api.deps import get_bare_db, get_current_user, require_role
 from app.auth.current_user import CurrentUser
 from app.core.config import Settings
 from app.schemas.checking import StudentAnswer
+from app.schemas.attempts import AttemptAttachmentRead
 from app.schemas.exam_progress import (
     ExamAnswerAccepted, ExamAnswerRequest, ExamRunRead, ExamVariantPublish,
     ExamVariantPublishResponse, ExamMapRead, ExamVariantRead, ExamReviewQueueItem,
+    ExamVideoHintNotificationRequest, ExamVideoHintNotificationResponse,
 )
 from app.services import exam_progress_service
 
@@ -48,6 +50,14 @@ async def publish_variant(body: ExamVariantPublish, user: CurrentUser = Depends(
     return await exam_progress_service.publish_variant(db, body)
 
 
+@router.post("/video-hints/notify", response_model=ExamVideoHintNotificationResponse)
+async def notify_video_hint(body: ExamVideoHintNotificationRequest, user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_bare_db)):
+    _enabled()
+    if not user.is_service:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Уведомление доступно только сервисному клиенту")
+    return await exam_progress_service.notify_video_hint(db, task_id=body.task_id, video_url=body.video_url)
+
+
 @router.post("/me/runs/start", response_model=ExamRunRead)
 async def start_run(body: StartRunRequest, user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_bare_db)):
     _enabled()
@@ -76,6 +86,12 @@ async def resume(run_id: int, user: CurrentUser = Depends(get_current_user), db:
 async def heartbeat(run_id: int, user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_bare_db)):
     _enabled()
     return await exam_progress_service.transition(db, run_id=run_id, student_id=_student(user), action="heartbeat")
+
+
+@router.post("/me/runs/{run_id}/items/{item_id}/attachments", response_model=AttemptAttachmentRead, status_code=status.HTTP_201_CREATED)
+async def upload_exam_attachment(run_id: int, item_id: int, file: UploadFile = File(...), user: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_bare_db)):
+    _enabled()
+    return await exam_progress_service.upload_attachment(db, run_id=run_id, item_id=item_id, student_id=_student(user), file=file)
 
 
 @router.post("/me/runs/{run_id}/items/{item_id}/answer", response_model=ExamAnswerAccepted, response_model_exclude_none=True)
@@ -119,6 +135,18 @@ async def list_variants(root_course_id: int, exam_kind: str, user: CurrentUser =
     if exam_kind not in ("ege", "oge"):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Неизвестный экзамен")
     return await exam_progress_service.list_variants(db, student_id=_student(user), root_course_id=root_course_id, exam_kind=exam_kind)
+
+
+@router.get("/teacher/students/{student_id}/map", response_model=ExamMapRead)
+async def staff_student_map(student_id: int, root_course_id: int, exam_kind: str, user: CurrentUser = Depends(require_role("teacher", "methodist", "admin")), db: AsyncSession = Depends(get_bare_db)):
+    _enabled()
+    if user.is_service:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Карта доступна только сотруднику")
+    if exam_kind not in ("ege", "oge"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Неизвестный экзамен")
+    from app.services import roles_service
+    roles = set(await roles_service.get_user_role_names(db, user.id))
+    return await exam_progress_service.get_staff_map(db, user_id=user.id, student_id=student_id, root_course_id=root_course_id, exam_kind=exam_kind, elevated=bool(roles & {"methodist", "admin"}))
 
 
 @router.get("/teacher/review-queue", response_model=list[ExamReviewQueueItem])

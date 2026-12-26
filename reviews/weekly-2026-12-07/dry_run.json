@@ -1,0 +1,121 @@
+[
+  {
+    "id": 2101,
+    "added": [
+      "a280"
+    ],
+    "baseline": {
+      "should_pass": [
+        {
+          "value": "А280",
+          "is_correct": true
+        },
+        {
+          "value": "a280",
+          "is_correct": false
+        },
+        {
+          "value": "A280",
+          "is_correct": false
+        }
+      ],
+      "should_fail": [
+        {
+          "value": "Б120",
+          "is_correct": false
+        },
+        {
+          "value": "280",
+          "is_correct": false
+        }
+      ]
+    },
+    "after": {
+      "should_pass": [
+        {
+          "value": "А280",
+          "is_correct": true
+        },
+        {
+          "value": "a280",
+          "is_correct": true
+        },
+        {
+          "value": "A280",
+          "is_correct": true
+        }
+      ],
+      "should_fail": [
+        {
+          "value": "Б120",
+          "is_correct": false
+        },
+        {
+          "value": "280",
+          "is_correct": false
+        }
+      ]
+    }
+  },
+  {
+    "id": 8309,
+    "added": [
+      "часовые пояса",
+      "ошибки часовых поясов",
+      "часовой пояс",
+      "даты на стыке суток"
+    ],
+    "baseline": {
+      "should_pass": [
+        {
+          "value": "часовые пояса",
+          "is_correct": false
+        },
+        {
+          "value": "ошибки часовых поясов",
+          "is_correct": false
+        },
+        {
+          "value": "Даты на стыке суток.",
+          "is_correct": false
+        },
+        {
+          "value": "часовые пояса и даты на стыке суток",
+          "is_correct": true
+        }
+      ],
+      "should_fail": [
+        {
+          "value": "электронное письмо",
+          "is_correct": false
+        }
+      ]
+    },
+    "after": {
+      "should_pass": [
+        {
+          "value": "часовые пояса",
+          "is_correct": true
+        },
+        {
+          "value": "ошибки часовых поясов",
+          "is_correct": true
+        },
+        {
+          "value": "Даты на стыке суток.",
+          "is_correct": true
+        },
+        {
+          "value": "часовые пояса и даты на стыке суток",
+          "is_correct": true
+        }
+      ],
+      "should_fail": [
+        {
+          "value": "электронное письмо",
+          "is_correct": false
+        }
+      ]
+    }
+  }
+]

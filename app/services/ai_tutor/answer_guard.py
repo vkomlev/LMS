@@ -367,6 +367,25 @@ BLOCKED_NOTICE = (
     "программа должна сделать ПЕРВЫМ действием?"
 )
 
+# tsk-1658: заглушка под отсечку ИТОГОВОГО ОТВЕТА (число/расчёт, а не код).
+# Общий BLOCKED_NOTICE про «программу» здесь ложен: модель раскрыла ответ к
+# заданию, и реплика про программу читается как игнор вопроса. Заглушка
+# шаблонная, а не повторный вызов модели: детерминирована, мгновенна, не может
+# снова сорваться в слив — повторный вызов (retry с замечанием стража) стоил бы
+# ещё один ход и лимит, а модель та же инструкция могла проигнорировать снова.
+ANSWER_BLOCKED_NOTICE = (
+    "\n\nТак ответить не могу — это уже готовое решение, и просто списав его, "
+    "на контрольной не справиться. Давай разберём шаг, на котором возникла "
+    "трудность: напиши своими словами, что уже попробовано и что не сработало?"
+)
+
+
+def blocked_notice(reason: str) -> str:
+    """Заглушка под причину отсечки (tsk-1658): слив ответа ≠ слив программы."""
+    if reason.startswith(("итоговый ответ", "расчёт")):
+        return ANSWER_BLOCKED_NOTICE
+    return BLOCKED_NOTICE
+
 
 def _has_input(code: str) -> bool:
     low = code.lower()
@@ -537,7 +556,7 @@ class TutorStreamGuard:
             self._blocks_passed += 1
             return f"{FENCE}{body}{FENCE}"
         self._block_now(reason, cut=body)
-        return BLOCKED_NOTICE
+        return blocked_notice(reason)
 
     def _release_plain(self, chunk: str, *, final: bool) -> str:
         """Обычный текст: отдаём построчно, ловя код без ограждения.
@@ -563,7 +582,7 @@ class TutorStreamGuard:
             reason = self._judge_text(line, out)
             if reason:
                 self._block_now(reason, cut=line)
-                return _join(out) + BLOCKED_NOTICE
+                return _join(out) + blocked_notice(reason)
             if _CODE_LINE.match(line):
                 if self._held is not None:
                     self._block_now(
@@ -598,7 +617,7 @@ class TutorStreamGuard:
             reason = self._judge_text(self._line, out)
             if reason:
                 self._block_now(reason, cut=self._line)
-                return _join(out) + BLOCKED_NOTICE
+                return _join(out) + blocked_notice(reason)
 
         if final and self._held is not None:
             # Последняя строка ответа тоже может оказаться второй строкой кода:

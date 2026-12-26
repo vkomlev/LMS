@@ -80,6 +80,27 @@ def _swap_db_index(url: str, index: int) -> str:
     return urlunsplit(parts._replace(path=f"/{index}"))
 
 
+def _normalize_host(url: str) -> str:
+    """`localhost` → `127.0.0.1` (tsk-1576).
+
+    На Windows asyncio-резолв `localhost` уходит в ~2-секундный таймаут, и
+    redis.asyncio падает с `Timeout connecting to server`, хотя сервер жив.
+    Синхронный клиент и `127.0.0.1` отвечают мгновенно. Запасаемся до
+    импорта приложения: `get_redis` кеширует пул на первый переданный URL.
+    """
+    parts = urlsplit(url)
+    if (parts.hostname or "").lower() in {"localhost", "::1"}:
+        host = "127.0.0.1"
+        netloc = f"{host}:{parts.port}" if parts.port else host
+        if parts.username:
+            auth = parts.username
+            if parts.password:
+                auth = f"{auth}:{parts.password}"
+            netloc = f"{auth}@{netloc}"
+        return urlunsplit(parts._replace(netloc=netloc))
+    return url
+
+
 def _db_index(url: str) -> int | None:
     raw = urlsplit(url).path.lstrip("/")
     try:
@@ -166,6 +187,7 @@ def _provision_run_redis(base_url: str) -> RunRedis:
         from app.core.config import Settings
 
         base_url = Settings().redis_url
+    base_url = _normalize_host(base_url)
 
     run_id = f"{os.getpid()}-{uuid.uuid4().hex[:8]}-{int(time.time())}"
     try:

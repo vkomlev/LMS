@@ -16,7 +16,6 @@ import pytest
 from sqlalchemy import text
 
 from app.services.content_grace_service import (
-    REASON_AHEAD,
     REASON_NEW_CONTENT,
     compute_graced_items,
     invalidate_grace_cache,
@@ -94,10 +93,16 @@ async def test_scenario1_program_trim_writes_and_revokes_course_override(db):
 
 
 @pytest.mark.asyncio
-async def test_scenario2_went_ahead_new_task_gets_ahead_reason(db):
-    """Ушёл вперёд по теме, вставили задание позади — строка «ушёл вперёд»."""
+async def test_scenario2_insertion_into_unfinished_topic_writes_no_override(db):
+    """tsk-1645: вставка в середину темы в работе — без строки «ушёл вперёд».
+
+    Старый критерий (tsk-1261) прощал такую досыпку по зачёту правее позиции;
+    живой вред (импорт 14008–14028) показал, что это тема «в работе», а не
+    «пройдена»: ученик её ещё встретит в потоке. Старое пропущенное задание
+    остаётся долгом, новое — обязательным.
+    """
     topic = await _new_course(db, "tsk1361 тема")
-    await _task(db, course_id=topic, position=1, created_at=None)  # пропущено
+    skipped_old = await _task(db, course_id=topic, position=1, created_at=None)  # пропущено
     done = await _task(db, course_id=topic, position=4, created_at=None)
     student = await _new_student(db, "вперёд")
     await _enroll(db, student, topic)
@@ -106,9 +111,10 @@ async def test_scenario2_went_ahead_new_task_gets_ahead_reason(db):
     await db.commit()
 
     await _sync(db, student)
-    overrides = await active_overrides(db, student)
-    assert overrides[("task", inserted)].reason_code == REASON_AHEAD
-    assert len(overrides) == 1, "Старое пропущенное задание остаётся долгом"
+    assert await active_overrides(db, student) == {}, (
+        "Тема не завершена (есть незакрытый старый элемент) — досыпка и "
+        "пропуск остаются обязательными"
+    )
 
 
 @pytest.mark.asyncio

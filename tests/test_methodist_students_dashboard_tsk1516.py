@@ -434,14 +434,17 @@ async def test_student_id_filter(db):
 
 
 @pytest.mark.asyncio
-async def test_endpoint_denies_teacher(client, db):
+async def test_endpoint_teacher_gets_own_empty_cohort(client, db):
+    # tsk-1588: список открыт и teacher (кабинет преподавателя). Без привязанных
+    # учеников — 200 с пустой когортой (ACL «только свои», см. tsk-1588).
     _teacher_id, token = await _new_user(db, role="teacher", name="a1516k")
     resp = await client.get(
         "/api/v1/methodist/students-dashboard",
         params={"from": "2026-11-01", "to": "2026-11-16"},
         headers={"Authorization": f"Bearer {token}"},
     )
-    assert resp.status_code == 403
+    assert resp.status_code == 200
+    assert resp.json()["students"] == []
 
 
 @pytest.mark.asyncio

@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import UploadFile
 
 from app.schemas.checking import CheckResult, StudentAnswer
 from app.schemas.exam_progress import ExamVariantPublish
@@ -19,6 +23,7 @@ from app.services.checking_service import CheckingService
 from app.utils.exceptions import DomainError
 
 HEARTBEAT_CAP_SECONDS = 90
+logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -179,6 +184,72 @@ async def transition(db: AsyncSession, *, run_id: int, student_id: int, action: 
     return await get_run(db, run_id=run_id, student_id=student_id)
 
 
+async def upload_attachment(db: AsyncSession, *, run_id: int, item_id: int, student_id: int, file: UploadFile) -> dict[str, Any]:
+    """Загрузить файл в общее хранилище attempts для конкретного exam item."""
+    from app.models.attempts import Attempts
+    from app.services import attachment_storage
+    from app.services.attempt_attachments import build_attachment_id, names_replaced_by_upload, safe_upload_filename
+
+    run = await _run(db, run_id, student_id, lock=True)
+    item = (await db.execute(text("SELECT * FROM exam_run_item WHERE id=:item AND run_id=:run FOR UPDATE"), {"item": item_id, "run": run_id})).mappings().first()
+    if item is None:
+        raise _error("Задание не найдено.", 404, "exam_item_not_found")
+    initial = run["status"] == "in_progress" and item["initial_answer"] is None
+    review = run["status"] in ("review", "completed") and item["initial_outcome"] in ("wrong", "blank") and item["resolution"] is None
+    if not initial and not review:
+        raise _error("К этому заданию сейчас нельзя прикрепить файл.", 409, "exam_phase_mismatch")
+    attempt_id = item["attachment_attempt_id"]
+    attempt = await db.get(Attempts, int(attempt_id)) if attempt_id is not None else None
+    if attempt is None or attempt.user_id != student_id or attempt.finished_at is not None or attempt.cancelled_at is not None:
+        attempt = Attempts(user_id=student_id, course_id=None, root_course_id=int(run["root_course_id"]), source_system="exam_progress")
+        db.add(attempt)
+        await db.flush()
+        await db.execute(text("UPDATE exam_run_item SET attachment_attempt_id=:attempt,updated_at=now() WHERE id=:id"), {"attempt": attempt.id, "id": item_id})
+    task_id = int(item["task_id"])
+    existing_files = await names_replaced_by_upload(db, attempt.id, task_id)
+    original_name = safe_upload_filename(file.filename)
+    display_name = os.path.basename((file.filename or "").strip()) or original_name
+    attachment_id = build_attachment_id(attempt.id, task_id, original_name)
+    total, content_type = await attachment_storage.store_upload(attachment_storage.ATTEMPTS, attachment_id, file)
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        try:
+            await attachment_storage.delete(attachment_storage.ATTEMPTS, attachment_id)
+        except DomainError:
+            logger.error("Не удалось компенсировать вложение %s после сбоя commit", attachment_id, exc_info=True)
+        raise
+    for old_name in existing_files:
+        try:
+            await attachment_storage.delete(attachment_storage.ATTEMPTS, old_name)
+        except DomainError:
+            logger.warning("Не удалось удалить черновое вложение exam item %s: %s", item_id, old_name, exc_info=True)
+    return {
+        "attachment_id": attachment_id,
+        "attachment_url": f"/api/v1/attempts/{attempt.id}/attachments/{attachment_id}",
+        "filename": display_name,
+        "content_type": content_type,
+        "size_bytes": total,
+    }
+
+
+async def _validate_answer_attachments(item: Mapping[str, Any], answer: StudentAnswer) -> None:
+    """Проверить владельца, задание и наличие каждого заявленного файла."""
+    from app.services.attempt_attachments import collect_attachment_ids, existing_attachment_ids, parse_attachment_id
+
+    answer_json = answer.model_dump(mode="json")
+    attachment_ids = collect_attachment_ids(answer_json)
+    if not attachment_ids:
+        return
+    expected = (int(item["attachment_attempt_id"]), int(item["task_id"])) if item["attachment_attempt_id"] is not None else None
+    if expected is None or any(parse_attachment_id(value) != expected for value in attachment_ids):
+        raise _error("Вложение не принадлежит этому заданию.", 422, "exam_attachment_invalid")
+    existing = await existing_attachment_ids([answer_json])
+    if set(attachment_ids) != existing:
+        raise _error("Вложение не найдено в хранилище.", 422, "exam_attachment_invalid")
+
+
 async def answer_initial(db: AsyncSession, *, run_id: int, item_id: int, student_id: int, request_id: str, answer: StudentAnswer, phase: str) -> dict[str, Any]:
     """Проверить initial по snapshot, не раскрывая вердикт и не создавая task_result."""
     if phase != "initial":
@@ -207,6 +278,7 @@ async def answer_initial(db: AsyncSession, *, run_id: int, item_id: int, student
     content = TaskContent.model_validate(snapshot["task_content"])
     if answer.type != content.type:
         raise _error("Тип ответа не совпадает с заданием.", 400, "exam_answer_type_mismatch")
+    await _validate_answer_attachments(item, answer)
     checking = CheckingService()
     rules = checking.build_solution_rules(snapshot["solution_rules"], snapshot["max_score"])
     result = await asyncio.to_thread(checking.check_task, task_content=content, solution_rules=rules, answer=answer)
@@ -268,14 +340,17 @@ async def finish_initial(db: AsyncSession, *, run_id: int, student_id: int) -> d
             initial_score = 0
         else:
             answer = StudentAnswer.model_validate(private["answer"])
-            attempt = Attempts(user_id=student_id, course_id=None, root_course_id=None, source_system="exam_progress", finished_at=now)
-            db.add(attempt)
-            await db.flush()
+            attempt = await db.get(Attempts, int(item["attachment_attempt_id"])) if item["attachment_attempt_id"] is not None else None
+            if attempt is None:
+                attempt = Attempts(user_id=student_id, course_id=None, root_course_id=None, source_system="exam_progress", finished_at=now)
+                db.add(attempt)
+                await db.flush()
             task_result = await TaskResultsService().create_from_check_result(db=db, attempt_id=attempt.id, task_id=int(item["task_id"]), user_id=student_id, answer=answer, check_result=CheckResult(score=private["score"], max_score=private["max_score"], is_correct=private["is_correct"]), source_system="exam_initial", commit=False)
             outcome = "correct" if private["is_correct"] and private["score"] == item["primary_score"] else "wrong"
             initial_score = int(private["score"])
             await db.execute(text("UPDATE exam_run_item SET initial_result_id=:result,resolution=:resolution WHERE id=:id"), {"result": task_result.id, "resolution": "initial" if outcome == "correct" else None, "id": item["id"]})
         await db.execute(text("UPDATE exam_run_item SET initial_outcome=:outcome,initial_score=:initial_score,updated_at=:now WHERE id=:id"), {"outcome": outcome, "initial_score": initial_score, "now": now, "id": item["id"]})
+    await db.execute(text("UPDATE attempts SET finished_at=COALESCE(finished_at,:now) WHERE id IN (SELECT attachment_attempt_id FROM exam_run_item WHERE run_id=:id AND attachment_attempt_id IS NOT NULL)"), {"now": now, "id": run_id})
     await db.execute(text("UPDATE exam_run SET status='review',initial_finished_at=:now,updated_at=:now WHERE id=:id"), {"now": now, "id": run_id})
     await db.commit()
     return await get_run(db, run_id=run_id, student_id=student_id)
@@ -308,6 +383,7 @@ async def answer_review(
     content = TaskContent.model_validate(snapshot["task_content"])
     if answer.type != content.type:
         raise _error("Тип ответа не совпадает с заданием.", 400, "exam_answer_type_mismatch")
+    await _validate_answer_attachments(item, answer)
     checking = CheckingService()
     rules = checking.build_solution_rules(snapshot["solution_rules"], snapshot["max_score"])
     result = await asyncio.to_thread(checking.check_task, task_content=content, solution_rules=rules, answer=answer)
@@ -321,13 +397,16 @@ async def answer_review(
     now = _now()
     from app.models.attempts import Attempts
     from app.services.task_results_service import TaskResultsService
-    attempt = Attempts(user_id=student_id, course_id=None, root_course_id=None, source_system="exam_progress", finished_at=now)
-    db.add(attempt)
-    await db.flush()
+    attempt = await db.get(Attempts, int(item["attachment_attempt_id"])) if item["attachment_attempt_id"] is not None else None
+    if attempt is None or attempt.finished_at is not None or attempt.cancelled_at is not None:
+        attempt = Attempts(user_id=student_id, course_id=None, root_course_id=None, source_system="exam_progress", finished_at=now)
+        db.add(attempt)
+        await db.flush()
     task_result = await TaskResultsService().create_from_check_result(
         db=db, attempt_id=attempt.id, task_id=int(item["task_id"]), user_id=student_id,
         answer=answer, check_result=result, source_system="exam_review", commit=False,
     )
+    await db.execute(text("UPDATE attempts SET finished_at=:now WHERE id=:id"), {"now": now, "id": attempt.id})
     resolution = ("rno" if phase == "review" else "late") if correct else None
     await db.execute(text("UPDATE exam_run_item SET review_result_id=:result,review_attempt_count=review_attempt_count+1,resolution=COALESCE(:resolution,resolution),reflection_reason=CASE WHEN :correct THEN :reason ELSE reflection_reason END,reflection_comment=CASE WHEN :correct THEN :comment ELSE reflection_comment END,reflected_at=CASE WHEN :correct THEN :now ELSE reflected_at END,updated_at=:now WHERE id=:id"), {"result": task_result.id, "resolution": resolution, "correct": correct, "reason": reflection_reason, "comment": reflection_comment, "now": now, "id": item_id})
     response = {"accepted": True, "run_id": run_id, "item_id": item_id, "correct": correct, "resolution": resolution, "operation": f"{phase}:{item_id}", "_request_fingerprint": fingerprint}
@@ -347,9 +426,48 @@ async def finish_review(db: AsyncSession, *, run_id: int, student_id: int) -> di
     if remaining:
         raise _error("Попробуйте исправить каждую ошибку перед завершением РНО.", 409, "exam_review_incomplete")
     now = _now()
+    await db.execute(text("UPDATE attempts SET finished_at=COALESCE(finished_at,:now) WHERE id IN (SELECT attachment_attempt_id FROM exam_run_item WHERE run_id=:id AND attachment_attempt_id IS NOT NULL)"), {"now": now, "id": run_id})
     await db.execute(text("UPDATE exam_run SET status='completed',review_finished_at=:now,completed_at=:now,updated_at=:now WHERE id=:id"), {"now": now, "id": run_id})
     await db.commit()
     return await get_run(db, run_id=run_id, student_id=student_id)
+
+
+async def notify_video_hint(db: AsyncSession, *, task_id: int, video_url: str) -> dict[str, int]:
+    """Создать не более одного уведомления на ученика, exam item и ролик."""
+    from app.services import inbox_service
+
+    if not video_url.startswith(("https://", "http://")):
+        raise _error("Некорректный адрес видеоразбора.", 422, "exam_video_url_invalid")
+    lock_key = f"exam-video:{task_id}:{video_url}"
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": lock_key})
+    task = (await db.execute(text("SELECT task_content FROM tasks WHERE id=:id AND is_active=true"), {"id": task_id})).mappings().first()
+    if task is None:
+        raise _error("Задание не найдено.", 404, "exam_task_not_found")
+    videos = task["task_content"].get("hints_video") or []
+    if video_url not in videos:
+        raise _error("Видеоразбор ещё не сохранён в задании; повторите вызов.", 409, "exam_video_not_published")
+    rows = (await db.execute(text("SELECT i.id item_id,i.run_id,r.student_id,i.exam_number FROM exam_run_item i JOIN exam_run r ON r.id=i.run_id WHERE i.task_id=:task AND i.initial_outcome IN ('wrong','blank') AND i.resolution IS NULL ORDER BY i.id"), {"task": task_id})).mappings().all()
+    created = 0
+    duplicates = 0
+    title = task["task_content"].get("title") or "Задание"
+    for row in rows:
+        dedupe_key = f"exam-video:{row['item_id']}:{hashlib.sha256(video_url.encode()).hexdigest()}"
+        existing = (await db.execute(text("SELECT 1 FROM notifications WHERE user_id=:student AND kind='exam_video_hint' AND payload->>'dedupe_key'=:key"), {"student": row["student_id"], "key": dedupe_key})).scalar_one_or_none()
+        if existing is not None:
+            duplicates += 1
+            continue
+        await inbox_service.create_for_user(
+            db,
+            user_id=int(row["student_id"]),
+            kind="exam_video_hint",
+            title="Новый видеоразбор",
+            content=f"Для задания «{title}» появился видеоразбор. Посмотрите его перед следующей попыткой.",
+            payload={"url": f"/me/exam-progress/runs/{row['run_id']}", "video_url": video_url, "task_id": task_id, "run_item_id": int(row["item_id"]), "dedupe_key": dedupe_key},
+            created_by=None,
+        )
+        created += 1
+    await db.commit()
+    return {"matched": len(rows), "created": created, "duplicates": duplicates}
 
 
 async def teacher_review_queue(db: AsyncSession, *, user_id: int, elevated: bool) -> list[dict[str, Any]]:
@@ -393,43 +511,61 @@ def initial_group_score(items: Sequence[Mapping[str, Any]]) -> int:
 
 
 async def get_map(db: AsyncSession, *, student_id: int, root_course_id: int, exam_kind: str) -> dict[str, Any]:
-    """Собрать одну ячейку на номер и неизменяемый initial score по шкале."""
+    """Собрать номера и итог только после завершения первичного прохождения."""
     await assert_course_access(db, current_user=CurrentUser(id=student_id), course_id=root_course_id)
-    rows = (await db.execute(text("SELECT r.id run_id,r.started_at,r.active_seconds,r.scale_snapshot,v.id variant_id,v.title,v.sequence,i.exam_number,i.primary_score,i.initial_outcome,i.initial_score,i.resolution,i.review_attempt_count FROM exam_run r JOIN exam_variant v ON v.id=r.variant_id JOIN exam_run_item i ON i.run_id=r.id WHERE r.student_id=:student AND v.root_course_id=:root AND v.exam_kind=:kind ORDER BY v.sequence,i.position"), {"student": student_id, "root": root_course_id, "kind": exam_kind})).mappings().all()
+    rows = (await db.execute(text("SELECT r.id run_id,r.status,r.started_at,r.active_seconds,r.scale_snapshot,v.id variant_id,v.title,v.sequence,i.exam_number,i.primary_score,i.initial_outcome,i.initial_score,i.resolution,i.review_attempt_count,(i.initial_answer IS NOT NULL) is_answered FROM exam_run r JOIN exam_variant v ON v.id=r.variant_id JOIN exam_run_item i ON i.run_id=r.id WHERE r.student_id=:student AND v.root_course_id=:root AND v.exam_kind=:kind ORDER BY v.sequence,i.position"), {"student": student_id, "root": root_course_id, "kind": exam_kind})).mappings().all()
     numbers = sorted({int(row["exam_number"]) for row in rows})
     grouped: dict[int, dict[str, Any]] = {}
     for row in rows:
         run_id = int(row["run_id"])
-        column = grouped.setdefault(run_id, {"run_id": run_id, "variant_id": int(row["variant_id"]), "title": row["title"], "sequence": int(row["sequence"]), "started_at": row["started_at"], "active_seconds": int(row["active_seconds"]), "primary_score": 0, "result_label": "", "cells": [], "_scale": row["scale_snapshot"], "_groups": {}})
+        column = grouped.setdefault(run_id, {"run_id": run_id, "variant_id": int(row["variant_id"]), "title": row["title"], "sequence": int(row["sequence"]), "status": row["status"], "started_at": row["started_at"], "active_seconds": int(row["active_seconds"]), "answered_count": 0, "primary_score": 0, "result_label": None, "cells": [], "_scale": row["scale_snapshot"], "_groups": {}})
         column["_groups"].setdefault(int(row["exam_number"]), []).append(row)
     for column in grouped.values():
+        unfinished = column["status"] in ("in_progress", "paused")
         for number, items in column["_groups"].items():
-            score = initial_group_score(items)
-            column["primary_score"] += score
-            resolutions = {item["resolution"] for item in items}
-            if None in resolutions:
-                color = "red"
-            elif "late" in resolutions:
-                color = "orange"
-            elif "rno" in resolutions:
-                color = "yellow"
+            if unfinished:
+                column["answered_count"] += int(any(item["is_answered"] for item in items))
+                color = "neutral"
+                review_state = "not_started"
             else:
-                color = "green"
-            if None in resolutions:
-                review_state = "in_progress" if any(item["review_attempt_count"] for item in items) else "not_started"
-            elif "late" in resolutions:
-                review_state = "late_resolved"
-            else:
-                review_state = "resolved"
+                score = initial_group_score(items)
+                column["primary_score"] += score
+                resolutions = {item["resolution"] for item in items}
+                if None in resolutions:
+                    color = "red"
+                elif "late" in resolutions:
+                    color = "orange"
+                elif "rno" in resolutions:
+                    color = "yellow"
+                else:
+                    color = "green"
+                if None in resolutions:
+                    review_state = "in_progress" if any(item["review_attempt_count"] for item in items) else "not_started"
+                elif "late" in resolutions:
+                    review_state = "late_resolved"
+                else:
+                    review_state = "resolved"
             column["cells"].append({"run_id": column["run_id"], "exam_number": number, "color": color, "review_state": review_state})
         column.pop("_groups")
         column["cells"].sort(key=lambda cell: cell["exam_number"])
         scale = column.pop("_scale")
+        if unfinished:
+            column["primary_score"] = None
+            continue
         result = scale["primary_to_result"].get(str(column["primary_score"]))
         if result is None:
             raise _error("В snapshot шкалы нет первичного балла.", 500, "exam_scale_incomplete")
         column["result_label"] = f"Оценка {result}" if exam_kind == "oge" else f"{result} баллов"
     return {"exam_kind": exam_kind, "exam_numbers": numbers, "columns": list(grouped.values())}
+
+
+async def get_staff_map(db: AsyncSession, *, user_id: int, student_id: int, root_course_id: int, exam_kind: str, elevated: bool) -> dict[str, Any]:
+    """Вернуть карту ученика сотруднику в пределах его связей с учениками."""
+    if not elevated:
+        linked = (await db.execute(text("SELECT 1 FROM student_teacher_links WHERE teacher_id=:teacher AND student_id=:student"), {"teacher": user_id, "student": student_id})).scalar_one_or_none()
+        if linked is None:
+            raise _error("Ученик не закреплён за преподавателем.", 403, "exam_student_access_denied")
+    return await get_map(db, student_id=student_id, root_course_id=root_course_id, exam_kind=exam_kind)
 
 
 async def get_run(db: AsyncSession, *, run_id: int, student_id: int) -> dict[str, Any]:

@@ -13,7 +13,9 @@ from pydantic import BaseModel, Field
 
 class AdminLoginLinkIssuedRead(BaseModel):
     student_id: int
-    issued_by_user_id: int
+    # tsk-1651: NULL при выдаче сервисным X-API-Key (ContentBackbone/TG) —
+    # у сервисного токена нет users.id, схема magic_link NULL допускает.
+    issued_by_user_id: Optional[int]
     url: str
     expires_at: datetime
 

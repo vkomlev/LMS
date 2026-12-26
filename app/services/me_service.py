@@ -442,8 +442,16 @@ async def get_courses_with_progress(db: AsyncSession, user_id: int) -> list[dict
         {"user_id": user_id, "pass_ratio": PASS_THRESHOLD_RATIO},
     )
     rows = result.mappings().all()
+    # tsk-1643: верхние корни для схлопывания подкурсов в кабинете (один запрос
+    # на весь список, не N резолвов).
+    from app.services.learning_engine_service import resolve_top_roots
+
+    roots = await resolve_top_roots(db, [int(r["course_id"]) for r in rows])
     items: list[dict] = []
     for row in rows:
+        root_id, root_uid, root_title = roots.get(
+            int(row["course_id"]), (None, None, None)
+        )
         # tsk-692: содержимое, добавленное после того, как ученик прошёл тему,
         # в знаменатель не идёт — иначе процент прохождения у него падал бы от
         # каждой правки курса, а «пройдено» никогда не становилось бы 100%.
@@ -478,6 +486,9 @@ async def get_courses_with_progress(db: AsyncSession, user_id: int) -> list[dict
                 },
                 "last_active_at": row["last_active_at"],
                 "is_completed": row["course_state"] == "COMPLETED",
+                "root_course_id": root_id,
+                "root_course_uid": root_uid,
+                "root_title": root_title,
             }
         )
     return items

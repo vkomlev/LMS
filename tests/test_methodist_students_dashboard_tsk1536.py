@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
 
 from app.core import settings_store
@@ -176,12 +177,38 @@ async def test_student_outside_program_gets_no_block(db, monkeypatch):
     assert _row(data, student_id)["program"] is None
 
 
+#: Свежий ученик — без записи на программные курсы. tsk-1576: иначе тик
+#: удалял их как «сирот» вместе с посеянными шаблоном строками кэша.
+_CACHE_TABLE = "methodist_readiness_cache"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _clean_readiness_cache(db):
+    """Чистый кэш на каждый тест — шаблон тестовой БД содержит строки кэша."""
+    await db.execute(text(f"DELETE FROM {_CACHE_TABLE}"))
+    yield
+
+
 @pytest.mark.asyncio
 async def test_cron_tick_computes_and_caches(db, db_session_factory, monkeypatch):
     """Фоновый тик считает вердикт (tsk-815) и кладёт в кэш; дашборд читает."""
     student_id = await _program_student_with_recent_pace(
         db, monkeypatch, done_recent=1,
     )
+
+    # tsk-1576: измеренные веса заданий из телеметрии dev-БД дрейфуют со
+    # временем (таблица усилий) и меняют вердикт по одному и тому же сценарию.
+    # Тест про механику тика: фиксируем «весов нет», чтобы вердикт шёл по
+    # стабильной штучной шкале (1 решение против нормы 8 — не успевает).
+    from app.services import homework_volume_service as hv
+    from app.services.task_effort_service import EffortTable
+
+    async def _no_weights(db_):
+        return EffortTable(
+            by_cell={}, by_type={}, overall=None, window_days=30, samples=0,
+        )
+
+    monkeypatch.setattr(hv, "load_effort_table", _no_weights)
 
     summary = await readiness.readiness_cron_tick(
         session_factory=db_session_factory,
@@ -302,3 +329,36 @@ async def test_endpoint_returns_program_block(client, db, monkeypatch):
     row = _row(resp.json(), student_id)
     assert row["program"]["kind"] == "ege"
     assert row["program"]["on_track"] is False
+
+def test_pace_numbers_minutes_magnitude():
+    """tsk-1592: величина запаса/отставания — из тех же details, что у вердикта."""
+    pace = svc._pace_numbers({
+        "target_minutes_per_week": 120.0,
+        "fact_minutes_per_week": 84.0,
+    })
+    assert pace["deficit_minutes_per_week"] == 36.0
+    assert pace["deficit_items_per_week"] is None
+    assert pace["plan_share"] == 0.7
+
+    pace = svc._pace_numbers({
+        "target_minutes_per_week": 120.0,
+        "fact_minutes_per_week": 135.0,
+    })
+    assert pace["deficit_minutes_per_week"] == -15.0
+
+
+def test_pace_numbers_piecewise_magnitude():
+    """Штучная шкала: разрыв в заданиях, минутная часть пустая."""
+    pace = svc._pace_numbers({"target_per_week": 10, "fact_per_week": 7})
+    assert pace["deficit_items_per_week"] == 3.0
+    assert pace["deficit_minutes_per_week"] is None
+    assert pace["plan_share"] == 0.7
+
+
+def test_pace_numbers_no_data():
+    """Нет details или в них нет пары — все три поля пустые."""
+    assert svc._pace_numbers(None) == {
+        "deficit_minutes_per_week": None,
+        "deficit_items_per_week": None,
+        "plan_share": None,
+    }

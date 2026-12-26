@@ -8,6 +8,11 @@ tsk-1571: детализация по ученику — `GET /students-dashboar
 (ранг/персентиль/медиана по когорте + родительские блоки сводки). Гейт
 methodist|admin|teacher: teacher — только свой ученик (тот же
 `can_edit_progress`, что у `/students/{id}/dashboard`).
+
+tsk-1588: общий список (`GET /students-dashboard`) открыт и роли teacher —
+это дашборд преподавателя «Мои ученики» в SPW. Teacher без methodist/admin
+видит ТОЛЬКО своих учеников (`student_teacher_links`) и среднее по своей
+группе; student_id вне его списка — 403 (тот же текст, что у деталки).
 """
 from __future__ import annotations
 
@@ -34,7 +39,9 @@ router = APIRouter(
     prefix="/methodist", tags=["methodist_students_dashboard"],
 )
 
-_METHODIST_GATE = require_role("methodist", "admin")
+# tsk-1588: teacher добавлен в гейт списка — пункт «Дашборд» кабинета
+# преподавателя ведёт сюда; ACL «только свои» накладывается внутри эндпоинта.
+_METHODIST_GATE = require_role("methodist", "admin", "teacher")
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -75,19 +82,22 @@ class HomeworkRead(BaseModel):
     on_time_rate_prev: Optional[float] = None
 
 
-class ProgramRead(BaseModel):
-    """tsk-1536: вердикт «успевает ли к экзамену» из материализованного кэша.
+class ProgramPaceRead(BaseModel):
+    """tsk-1536: успевает ли ученик к экзамену (расчёт tsk-815).
 
-    Блок есть только у учеников программ подготовки ЕГЭ/ОГЭ. ``on_track``
-    NULL — темп измерить не по чему; весь блок NULL-полей — фоновый расчёт
-    ещё не дошёл до этого ученика («нет данных» на экране). Ученик вне
-    программ получает ``program = None`` (на экране «—»).
+    Тот же расчёт и порог, что в сводке преподавателя на занятии
+    (student-verdict.ts): null в `on_track` — данных о темпе пока нет.
     """
 
-    kind: Optional[str] = None
-    deadline: Optional[str] = None
+    kind: Literal["oge", "ege"]
+    deadline: str
     on_track: Optional[bool] = None
-    computed_at: Optional[str] = None
+    # tsk-1592: величина запаса/отставания — колонка «К экзамену» показывает
+    # НАСКОЛЬКО и сортируется по числу. Плюс в дефиците — отстаёт, минус —
+    # перевыполняет; `plan_share` — факт к плану (для процента).
+    deficit_minutes_per_week: Optional[float] = None
+    deficit_items_per_week: Optional[float] = None
+    plan_share: Optional[float] = None
 
 
 class StudentDashboardRowRead(BaseModel):
@@ -100,8 +110,8 @@ class StudentDashboardRowRead(BaseModel):
     difficulty: DifficultyRead
     pace: PaceRead
     homework: HomeworkRead
-    # tsk-1536: None — ученик вне программ подготовки.
-    program: Optional[ProgramRead] = None
+    # tsk-1536: None — ученик не записан на программу подготовки с дедлайном.
+    program: Optional[ProgramPaceRead] = None
 
 
 class GroupAverageRead(BaseModel):
@@ -129,6 +139,13 @@ async def get_students_dashboard(
     from_: str = Query(..., alias="from", description="Начало периода, YYYY-MM-DD (МСК)"),
     to: str = Query(..., description="Конец периода включительно, YYYY-MM-DD (МСК)"),
     student_id: Optional[int] = Query(default=None, description="Один ученик (опционально)"),
+    # tsk-1588 (по ревью): «только свои» из кабинета преподавателя. Параметр
+    # может только СУЗИТЬ выдачу (доступ расширить не может): без methodist/
+    # admin он фактически всегда включён, с ролями — по запросу клиента.
+    own_only: bool = Query(
+        default=False,
+        description="Ограничить выдачу своими учениками (student_teacher_links)",
+    ),
     exclude_graduates_test: bool = Query(
         default=True,
         description="Скрыть учеников с активной подпиской «Выпускник»/«Test» (tsk-1535)",
@@ -136,14 +153,42 @@ async def get_students_dashboard(
     db: AsyncSession = Depends(get_async_db),
     current_user=Depends(_METHODIST_GATE),
 ) -> StudentsDashboardRead:
-    """Посещаемость, доля трудностей, скорость и дисциплина ДЗ по ученикам."""
+    """Посещаемость, доля трудностей, скорость и дисциплина ДЗ по ученикам.
+
+    methodist/admin — вся когорта; teacher (tsk-1588) — только свои ученики
+    (`student_teacher_links`) и среднее по ним; запрошенный student_id вне
+    своего списка — общий 403, как у детального экрана (не раскрываем ACL).
+    """
     for value, name in ((from_, "from"), (to, "to")):
         if not _DATE_RE.match(value):
             raise HTTPException(400, f"{name} must be YYYY-MM-DD")
+
+    # tsk-1588: ACL «только свои». Полный доступ methodist/admin; teacher
+    # без них — только student_teacher_links; own_only принудительно сужает
+    # и совмещённую роль (кабинет преподавателя показывает только своих —
+    # иначе его подпись «ваши ученики» врёт).
+    allowed_ids: Optional[set[int]] = None
+    if not current_user.is_service:
+        roles = {r.lower().strip() for r in await roles_service.get_user_role_names(db, current_user.id)}
+        if own_only or not roles & {"methodist", "admin"}:
+            rows = (
+                await db.execute(
+                    text("SELECT student_id FROM student_teacher_links WHERE teacher_id = :tid"),
+                    {"tid": current_user.id},
+                )
+            ).fetchall()
+            allowed_ids = {int(r.student_id) for r in rows}
+            if student_id is not None and student_id not in allowed_ids:
+                raise HTTPException(
+                    status.HTTP_403_FORBIDDEN,
+                    detail="Доступ к сводке этого ученика запрещён",
+                )
+
     try:
         data = await svc.get_students_dashboard(
             db, from_date=from_, to_date=to, student_id=student_id,
             exclude_graduates_test=exclude_graduates_test,
+            allowed_student_ids=allowed_ids,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

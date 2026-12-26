@@ -233,7 +233,25 @@ _DEFAULT_TUTOR_MODELS = "z-ai/glm-5.3-flash"
 # проверенный резерв (формат 3/3, стенд 09–10.01, чистая проба 11.11).
 # Канон цепочки судьи (дефолт ниже и прод-.env): terra,luna. Luna маршрутом
 # не закреплена — идёт дефолтным авто роутера.
-_DEFAULT_JUDGE_MODELS = "openai/gpt-6.1-terra,openai/gpt-5.6-luna"
+#
+# 2026-12-08 (tsk-1614): единый список оператора для всех некритичных задач —
+# Kimi API только в критичных (наставник, автоответчик Avito). Порядок — как в
+# списке оператора: дешёвые deepseek-flash в голове, terra/luna резервом.
+# Живая проверка 08.12 (прод-валидация `_judge_all_works` + сырой смоук):
+#   1017 и 0731 — годны end-to-end (валидный JSON, ~1000 входных токенов);
+#   terra — 595 ok за 7 дней в проде (маршрутизатор иногда подмешивает инструкцию,
+#     `check_input_tokens` это ловит и уводит к следующей — штатно);
+#   v4.1-flash — одна проба с раздутым входом (3393 при пороге 2990), цепочка
+#     такое переживает переходом дальше;
+#   luna — 28,7 с у предела попытки 30 с, держать последней.
+# Откат — вернуть прежнее значение `LLM_JUDGE_MODELS` в прод-.env
+# (`/root/bak-tsk1614/lms.env.bak`) и рестартануть lms.
+# 2026-12-23 (tsk-1589): Terra закреплена за provider-7 (стенд-проба 25/25,
+# чистый вход) — см. request_provider ниже.
+_DEFAULT_JUDGE_MODELS = (
+    "deepseek/deepseek-v4.1-flash-1017,deepseek/deepseek-v4.1-flash,"
+    "deepseek/deepseek-v4-flash-0731,openai/gpt-6.1-terra,openai/gpt-6-luna"
+)
 
 
 def request_provider(model: str) -> str | dict | None:
@@ -243,8 +261,24 @@ def request_provider(model: str) -> str | dict | None:
     Auto выбирает поставщика заданной модели, а не саму модель. Новый словарь
     на каждый вызов исключает перенос изменения маршрута между запросами.
     """
-    if model in ("z-ai/glm-5.3-flash", "openai/gpt-6.1-terra", "openai/gpt-6.1-sol"):
+    if model in ("z-ai/glm-5.3-flash", "openai/gpt-6.1-sol"):
         return {"name": "auto", "strategy": "stable"}
+    # 2026-12-23 (tsk-1589): Terra закреплена за provider-7 по стенд-пробе —
+    # 25/25 вызовов (промпт 7 231 символ → ровно 2 056 входных токенов, id
+    # `resp_…`, 0 отказов). Auto Stable сейчас резолвится в тот же provider-7,
+    # но закрепление страхует от ротации авто-пула: в ноябре пул подбрасывал
+    # Terra upstream'ы с подмешанной инструкцией (~3–4 тыс. лишних токенов,
+    # 1084 LLMIdentityMismatch). Остальные кандидаты Terra (provider-16/28)
+    # в пробе мертвы (502/503). Luna НЕ закреплена: живого апстрима нет
+    # (provider-40 — 6/10, остальные 502/503), текущий вход у неё чистый
+    # (2 075 токенов на тот же промпт); риск остаётся за авто-маршрутом.
+    # Цена закрепа: при смерти provider-7 авто-пул больше не подменяет upstream
+    # на этом маршруте — отказ уйдёт в LLMUnavailable и цепочка перейдёт на
+    # следующую модель (тот же резерв, что при смерти provider-28 в tsk-1489).
+    # Условие снятия пина: повторяющиеся LLMUpstreamUnavailable/429 у provider-7
+    # в llm_usage_event — снять по регламенту tsk-1489 и вернуть auto/stable.
+    if model == "openai/gpt-6.1-terra":
+        return "provider-7"
     return None
 
 

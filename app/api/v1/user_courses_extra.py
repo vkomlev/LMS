@@ -117,23 +117,34 @@ async def _get_student_courses(
     
     result = await db.execute(stmt)
     user_courses = list(result.scalars().all())
-    
+
+    # tsk-1643: верхние корни для схлопывания подкурсов в одну строку кабинета.
+    from app.services.learning_engine_service import resolve_top_roots
+
+    roots = await resolve_top_roots(
+        db, [uc.course_id for uc in user_courses if uc.course is not None]
+    )
+
     courses_list = []
     for uc in user_courses:
         # Проверяем, что курс загружен
         if uc.course is None:
             # Если курс не найден, пропускаем эту запись
             continue
-        
+
+        root_id, _root_uid, root_title = roots.get(uc.course_id, (None, None, None))
+
         # Преобразуем курс в схему
         course_read = CourseRead.model_validate(uc.course)
-        
+
         course_data = UserCourseWithCourse(
             user_id=uc.user_id,
             course_id=uc.course_id,
             added_at=uc.added_at,
             order_number=uc.order_number,
             is_active=bool(uc.is_active),
+            root_course_id=root_id,
+            root_title=root_title,
             course=course_read,
         )
         courses_list.append(course_data)

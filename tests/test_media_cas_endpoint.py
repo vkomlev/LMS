@@ -45,6 +45,17 @@ _GOOD_RAR  = f"{_GOOD_SHA}.rar"   # tsk-164: ОГЭ №13 файл-вложен�
 
 # ─── фикстура: временная CAS-директория ──────────────────────────────────────
 
+@pytest.fixture(autouse=True)
+def _no_db_name_lookup(monkeypatch):
+    """tsk-1634: lookup имени идёт в боевую БД — в тестах его подменяем."""
+    from app.api.v1 import media as media_module
+
+    async def fake_lookup(sha_ext, ext):
+        return None
+
+    monkeypatch.setattr(media_module, "_lookup_original_name", fake_lookup)
+
+
 @pytest.fixture()
 def cas_root(tmp_path: Path, monkeypatch) -> Path:
     """

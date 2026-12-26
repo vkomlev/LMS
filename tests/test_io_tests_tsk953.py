@@ -22,7 +22,10 @@
 - (ж) сдача через API: верное решение в `value` без комментария → зачёт (гейт
       «комментарий или файл» не применяется, оптимистичного зачёта нет);
       неверное → незачёт с 0 баллов; программа в `comment` (старая форма) →
-      зачёт; `GET /learning/tasks/{id}/state` отдаёт `has_io_tests`.
+      зачёт; `GET /learning/tasks/{id}/state` отдаёт `has_io_tests`;
+- (з) tsk-1611: `check_task` сам достаёт программу из `comment`, когда
+      `value` — не код (вывод программы, одна строка), — для вызовов вне
+      штатного пути attempts.py (экзамен, гостевые потоки, пересчёт разбора).
 """
 from __future__ import annotations
 
@@ -300,6 +303,77 @@ def test_checking_stops_at_first_failed_test(monkeypatch):
     monkeypatch.setattr(executor, "run_student_program_stdio", _fake)
     CheckingService().check_task(_content(), _rules(), _answer(MAX5_CODE))
     assert len(calls) == 1
+
+
+# ── (з) самолечение: код достаётся из comment, если value не код (tsk-1611) ──
+# На проде (задание 5640, работы 44389/44509/44522/44594) ученик сдавал вывод
+# программы («1.0») или одну строку кода в value, а саму программу — в comment.
+# Штатный путь (attempts.py) подкладывает код в value до check_task, но
+# экзамен, гостевые потоки и пересчёт разбора истории вызывают check_task
+# с сырым ответом — сервис обязан выбрать программу сам.
+
+
+def _answer_vc(value: str, comment: str, task_type: str = "SA_COM") -> StudentAnswer:
+    return StudentAnswer(
+        type=task_type,
+        response=StudentResponse(value=value, comment=comment),
+    )
+
+
+def test_checking_io_tests_pulls_program_from_comment_when_value_is_output():
+    """value — вывод программы («1.0»), код — в comment: зачёт, а не незачёт."""
+    result = CheckingService().check_task(
+        _content(), _rules(), _answer_vc("1.0", MAX5_CODE)
+    )
+    assert result.is_correct is True and result.score == 1, result
+
+
+def test_checking_io_tests_comment_wins_over_one_line_value_fragment():
+    """value — одна строка кода (порог «две строки» не берёт), программа в comment."""
+    result = CheckingService().check_task(
+        _content(), _rules(), _answer_vc("print(m)", MAX5_CODE)
+    )
+    assert result.is_correct is True and result.score == 1, result
+
+
+def test_checking_io_tests_value_code_wins_over_comment():
+    """value — код: он и исполняется, даже если в comment лежит другая программа."""
+    result = CheckingService().check_task(
+        _content(), _rules(), _answer_vc(MAX5_CODE, MAX_ANY_CODE)
+    )
+    assert result.is_correct is True and result.score == 1, result
+
+
+def test_checking_io_tests_wrong_program_in_comment_still_fails():
+    """Программа в comment неверная — незачёт (не подмена вердикта, а выбор поля)."""
+    result = CheckingService().check_task(
+        _content(), _rules(), _answer_vc("1.0", MAX_ANY_CODE)
+    )
+    assert result.is_correct is False and result.score == 0, result
+    assert "Тест 3 из 3" in (result.feedback.general if result.feedback else "")
+
+
+def test_checking_io_tests_both_fields_empty_still_program_not_found():
+    result = CheckingService().check_task(_content(), _rules(), _answer_vc("", "  "))
+    assert result.is_correct is False and "Программа не найдена" in result.feedback.general
+
+
+def test_checking_io_tests_one_line_program_in_value_not_lost():
+    """Однострочная программа в value не распознаётся резолвером (порог —
+    две строки), но fallback «первое непустое текстовое поле» возвращает её,
+    а не прозу из comment: поведение регрессии tsk-953 не меняется."""
+    rules = SolutionRules.model_validate({
+        "max_score": 1,
+        "io_tests": {"tests": [{"stdin": "5\n", "expected_stdout": "10\n"}]},
+    })
+    code = "print(int(input()) * 2)"
+    result = CheckingService().check_task(
+        _content(), rules, _answer_vc(code, "решил сам, без подсказок")
+    )
+    assert result.is_correct is True and result.score == 1, result
+    # и с пустым комментарием — тот же вердикт
+    result = CheckingService().check_task(_content(), rules, _answer_vc(code, ""))
+    assert result.is_correct is True and result.score == 1, result
 
 
 # ── (е) выбор программы ──────────────────────────────────────────────────────
